@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "limo"
-version = "0.5.33"
+version = "0.5.34"
 dependencies = [
  "log",
  "serde",
