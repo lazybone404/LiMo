@@ -28,11 +28,36 @@ export interface FilterPopoverProps {
 export function FilterPopover({ open, onOpenChange }: FilterPopoverProps) {
   // 浮层内小节一律默认展开（每次打开重置）
   const [openSections, setOpenSections] = useState<string[]>([...SECTION_IDS])
+  /**
+   * 浮层的开合方向与最大高度（2026-12-04）：文档库面板可能贴着屏幕底边，
+   * 固定向下 420px 会被视口截掉，且浮层是 `absolute`（不能 Portal，见下），
+   * 用户没法把它拖回来。按按钮的可用空间决定向下还是向上，并把高度夹到剩余空间。
+   */
+  const [placement, setPlacement] = useState<'down' | 'up'>('down')
+  const [maxHeight, setMaxHeight] = useState(420)
   // 按钮 + 浮层的共同祖先：判断「点在内部还是外部」的界
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (open) setOpenSections([...SECTION_IDS])
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const calc = () => {
+      const btn = rootRef.current?.querySelector('[data-filter-popover-toggle]') as HTMLElement | null
+      if (!btn) return
+      const r = btn.getBoundingClientRect()
+      const below = window.innerHeight - r.bottom - 12
+      const above = r.top - 12
+      // 下方够用（≥260）且不比如上差，就向下；否则向上
+      const down = below >= 260 && below >= above
+      setPlacement(down ? 'down' : 'up')
+      setMaxHeight(Math.max(180, Math.min(420, down ? below : above)))
+    }
+    calc()
+    window.addEventListener('resize', calc)
+    return () => window.removeEventListener('resize', calc)
   }, [open])
 
   // ⚠️ 点浮层外关闭走 **document 监听**，不是透明遮罩（2026-10-11 改）：
@@ -84,7 +109,10 @@ export function FilterPopover({ open, onOpenChange }: FilterPopoverProps) {
       {open && (
         <div
           data-filter-popover
-          className="absolute right-0 top-full mt-1 z-50 w-[264px] max-h-[420px] overflow-y-auto rounded-xl border border-border-light bg-elevated shadow-2xl py-1"
+          style={{ maxHeight }}
+          className={`absolute right-0 z-50 w-[264px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-xl border border-border-light bg-elevated shadow-2xl py-1 ${
+            placement === 'down' ? 'top-full mt-1' : 'bottom-full mb-1'
+          }`}
         >
           <div className="flex items-center justify-between px-3 py-1">
             <span className="text-[11px] font-medium text-dimmed">筛选</span>
