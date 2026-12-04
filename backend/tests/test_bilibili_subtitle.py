@@ -175,3 +175,28 @@ def test_bare_sessdata_value_gets_key():
     _inject_cookies(a, PipelineInput(type=InputType.URL, url="https://www.bilibili.com/video/BV1xx"),
                     {"auth": {"bilibili": "abc%2C123"}})
     assert a.cookies == "SESSDATA=abc%2C123"
+
+
+def test_ep_url_resolves_season_then_player(monkeypatch):
+    def fake_get(url, *, headers, params=None, timeout=10, attempts=2):
+        if url.endswith("/pgc/view/web/season"):
+            assert params == {"ep_id": "299883"}
+            return {"result": {"title": "番剧标题", "cover": "https://cover/ep.jpg",
+                               "episodes": [{"id": 299883, "bvid": "BV1ep", "cid": 999,
+                                             "cover": "https://cover/ep.jpg"}]}}
+        if url.endswith("/x/player/wbi/v2"):
+            assert params.get("bvid") == "BV1ep" and params.get("cid") == 999
+            return {"code": 0, "data": {"subtitle": {"subtitles": [
+                {"lan": "zh", "subtitle_url": "https://sub.example/zh.json"},
+            ]}}}
+        if "sub.example" in url:
+            return SUBS
+        raise AssertionError(url)
+
+    monkeypatch.setattr(bs, "_get_json", fake_get)
+    monkeypatch.setattr(bs, "_wbi_sign", lambda params, headers: params)
+    out = bs.fetch_subtitles("https://www.bilibili.com/bangumi/play/ep299883", "SESSDATA=abc")
+    assert out is not None
+    assert out["title"] == "番剧标题"
+    assert out["cover_url"] == "https://cover/ep.jpg"
+    assert len(out["segments"]) == 2

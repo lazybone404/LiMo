@@ -341,7 +341,7 @@ git config core.hooksPath .githooks
 ### 门禁（提交前跑这个）
 
 ```bash
-bash scripts/check-all            # 全部六项（后端 84s / 1991 用例，前端 24s / 1723 用例，2026-12-04 实测）
+bash scripts/check-all            # 全部六项（后端 90s / 2002 用例，前端 24s / 1723 用例，2026-12-04 实测）
 bash scripts/check-all frontend   # 只改前端时（tsc + lint + vitest）
 bash scripts/check-all backend    # 只改后端时（pytest）
 bash scripts/check-all cli        # 只改 limo_cli / QueryService 时（16 项契约）
@@ -386,7 +386,7 @@ uv run uvicorn main:app --host 127.0.0.1 --port 7413 --reload
 # .py 变更时**不会重载**，对话侧会继续用旧规范而零报错（改了 prompts 却没生效的静默版本）。
 
 # 运行测试：全量走 `bash scripts/check-all backend`；单跑某个文件直接
-# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 139 个文件 / 1991 用例）
+# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 141 个文件 / 2002 用例）
 # ⚠️ 带 `pytest` 标记的四个（2026-10-06 起）必须用 pytest 调用：它们原先顶层是模块级
 # 裸调用，`python tests/x.py` 能跑，但 `pytest tests/` 扫过去**一片绿而根本不产生用例**（假绿）
 pytest tests/test_adapters.py        # 适配器注册 + 路由

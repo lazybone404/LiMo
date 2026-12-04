@@ -59,8 +59,15 @@ def _wbi_sign(params: dict, headers: dict) -> dict:
         return params
 
 
-def _extract_target(url: str) -> Optional[tuple[str, int]]:
-    """从 B站 URL 提取 `(BV 号, 分 P)`。支持 b23.tv 短链与 `?p=N`。
+def _extract_target(url: str) -> Optional[tuple[str, str, int]]:
+    """从 B站 URL 提取 `(kind, id, 分 P)`。
+
+    kind：
+      - `bv`：id 是 BV 号（`/video/BV…`）；
+      - `av`：id 是纯数字 aid（`/video/av…`，老链接）；
+      - `ep`：id 是 ep_id（`/bangumi/play/ep…`）；
+      - `ss`：id 是 season_id（`/bangumi/play/ss…`）。
+    支持 b23.tv 短链与 `?p=N`。
 
     ⚠️ 多 P 视频的每个 P 有独立 cid 与字幕；只取顶层 cid 会让 `?p=2` 永远拿到
     第一 P 的字幕（看起来「字幕内容和视频对不上」）。
@@ -72,12 +79,23 @@ def _extract_target(url: str) -> Optional[tuple[str, int]]:
             url = resp.url
         except requests.RequestException:
             return None
-    m = re.search(r"BV([0-9A-Za-z]+)", url)
-    if not m:
-        return None
+
     pm = re.search(r"[?&]p=(\d+)", url)
     page = max(1, int(pm.group(1))) if pm else 1
-    return f"BV{m.group(1)}", page
+
+    m = re.search(r"/bangumi/play/(ep|ss)(\d+)", url)
+    if m:
+        return m.group(1), m.group(2), page
+    m = re.search(r"/video/(BV[0-9A-Za-z]+|av\d+)", url, re.IGNORECASE)
+    if m:
+        token = m.group(1)
+        if token.lower().startswith("av"):
+            return "av", token[2:], page
+        return "bv", token, page
+    m = re.search(r"BV([0-9A-Za-z]+)", url)
+    if m:
+        return "bv", f"BV{m.group(1)}", page
+    return None
 
 
 class _Retryable(Exception):
@@ -116,9 +134,9 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
     """
     target = _extract_target(video_url)
     if not target:
-        logger.info("无法提取 BV 号: %s", video_url[:60])
+        logger.info("无法识别 B站 视频标识: %s", video_url[:60])
         return None
-    bvid, page = target
+    kind, ident, page = target
 
     headers = {
         "User-Agent": USER_AGENT,
@@ -131,29 +149,53 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
             # HTTP header 值必须是 latin-1 编码，过滤非法字符
             headers["Cookie"] = cookie.encode("latin-1", errors="replace").decode("latin-1")
 
-    # 1. view API → cid
+    # 1. 解析 bvid / cid / 元信息
+    bvid = ident
     try:
-        view_data = _get_json(
-            "https://api.bilibili.com/x/web-interface/view",
-            params={"bvid": bvid}, headers=headers, timeout=10,
-        )
-        if view_data.get("code") != 0:
-            logger.info("view API 错误: bvid=%s code=%d msg=%s",
-                       bvid, view_data.get("code"), view_data.get("message"))
-            return None
-        pages = view_data["data"].get("pages") or []
-        if page > 1 and len(pages) >= page:
-            cid = pages[page - 1].get("cid")
+        if kind in ("ep", "ss"):
+            # 番剧走 PGC 接口（注意：**没有 `/x/` 前缀**，加到 x/ 下会 404）
+            season = _get_json(
+                "https://api.bilibili.com/pgc/view/web/season",
+                params={f"{kind}_id": ident}, headers=headers, timeout=10,
+            )
+            result = season.get("result") or {}
+            episodes = result.get("episodes") or []
+            ep = next((e for e in episodes if str(e.get("id")) == ident), None)
+            ep = ep or (episodes[0] if episodes else None)
+            if not ep or not ep.get("bvid") or not ep.get("cid"):
+                logger.info("番剧未取到分集信息: %s %s", kind, ident)
+                return None
+            bvid = ep["bvid"]
+            cid = ep["cid"]
+            view_data = {"data": {
+                "title": result.get("title") or ep.get("share_copy") or "",
+                "pic": ep.get("cover") or result.get("cover") or "",
+                "owner": {},
+            }}
         else:
-            cid = view_data["data"].get("cid")
-        if not cid:
-            logger.info("未获取到 cid: %s", bvid)
-            return None
+            params = {"aid": ident} if kind == "av" else {"bvid": ident}
+            view_data = _get_json(
+                "https://api.bilibili.com/x/web-interface/view",
+                params=params, headers=headers, timeout=10,
+            )
+            if view_data.get("code") != 0:
+                logger.info("view API 错误: %s=%s code=%d msg=%s",
+                           kind, ident, view_data.get("code"), view_data.get("message"))
+                return None
+            bvid = view_data["data"].get("bvid") or bvid
+            pages = view_data["data"].get("pages") or []
+            if page > 1 and len(pages) >= page:
+                cid = pages[page - 1].get("cid")
+            else:
+                cid = view_data["data"].get("cid")
+            if not cid:
+                logger.info("未获取到 cid: %s", bvid)
+                return None
     except requests.Timeout:
-        logger.warning("view API 超时: %s", bvid)
+        logger.warning("B站 视频信息超时: %s", ident)
         return None
     except requests.RequestException as e:
-        logger.warning("view API 请求失败: %s", e)
+        logger.warning("B站 视频信息请求失败: %s", e)
         return None
 
     # 2. player API → 字幕列表（带 WBI 签名；签名失败自动退回不签名）

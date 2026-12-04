@@ -246,42 +246,41 @@ class VideoAdapter(PipelineAdapter):
 
         if is_bilibili:
             pg("fetching_subtitles", "running", "正在拉取B站字幕...", 10)
+            sub = None
             try:
                 from .bilibili_subtitle import fetch_subtitles
                 sub = await asyncio.to_thread(fetch_subtitles, url, cookie)
-                if sub and sub.get("segments"):
-                    pg("fetching_subtitles", "done", f"字幕获取成功 ({len(sub['segments'])}段)", 30)
-                    raw_text = json.dumps({
-                        "segments": sub["segments"],
-                        "language": sub.get("language", "zh"),
-                        "full_text": sub.get("full_text", ""),
-                        "source": "bilibili_subtitle",
-                    }, ensure_ascii=False)
-                    return AdapterOutput(
-                        raw_text=raw_text,
-                        metadata=RawMetadata(
-                            language=sub.get("language", "zh"),
-                            duration=sub["segments"][-1].get("end", 0) if sub["segments"] else 0,
-                            subtitle_language=sub.get("language"),
-                            source_title=sub.get("title", ""),
-                            cover_url=sub.get("cover_url", ""),
-                            uploader=sub.get("uploader", ""),
-                            platform="bilibili",
-                        ),
-                        engine="bilibili_api",
-                    )
-                elif "SESSDATA=" not in (cookie or ""):
-                    # 匿名接口现在恒返回空字幕（2026-12 实测）。把它和「视频真没字幕」
-                    # 分开说：用户需要去设置里补 Cookie，而不是等几十秒的下载+转写。
-                    warnings.append("未配置 B站 Cookie，字幕不可用，已回退下载+转写")
-                    pg("fetching_subtitles", "running",
-                       "未配置 B站 Cookie，改用下载+转写（设置 → 导入 → B站 Cookie）", 15)
             except Exception as e:
                 warnings.append(f"B站字幕拉取失败: {e}")
                 logger.debug("B站字幕拉取失败，回退下载: %s", e)
 
+            # 专用接口拿不到 → yt-dlp 兜底（番剧 ep 链接、页面形态变化等）。
+            # 只在配了 Cookie 时试：B站字幕需要登录，匿名兜底只是白花 2–5 秒。
+            if not (sub and sub.get("segments")) and cookie:
+                try:
+                    from .ytdlp_subtitle import fetch_subtitles as fetch_fallback_subs
+                    sub = await asyncio.to_thread(
+                        fetch_fallback_subs, url,
+                        _request_headers(url, cookie), self._get_proxy(url))
+                    if sub and sub.get("segments"):
+                        logger.info("B站字幕：专用接口无结果，yt-dlp 兜底成功")
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("B站 yt-dlp 字幕兜底失败: %s", e)
+
+            if sub and sub.get("segments"):
+                pg("fetching_subtitles", "done", f"字幕获取成功 ({len(sub['segments'])}段)", 30)
+                return self._subtitle_output(sub, "bilibili")
+            if "SESSDATA=" not in (cookie or ""):
+                # 匿名接口现在恒返回空字幕（2026-12 实测）。把它和「视频真没字幕」
+                # 分开说：用户需要去设置里补 Cookie，而不是等几十秒的下载+转写。
+                warnings.append("未配置 B站 Cookie，字幕不可用，已回退下载+转写")
+                pg("fetching_subtitles", "running",
+                   "未配置 B站 Cookie，改用下载+转写（设置 → 导入 → B站 Cookie）", 15)
+
         if is_youtube:
             pg("fetching_subtitles", "running", "正在拉取YouTube字幕...", 10)
+            sub = None
+            info: dict = {}
             try:
                 from .youtube_subtitle import fetch_subtitles as fetch_yt_subtitles, get_video_info, _extract_video_id
                 # 字幕 + 元数据（传入 cookie + proxy；to_thread 释放事件循环）
@@ -289,33 +288,33 @@ class VideoAdapter(PipelineAdapter):
                 sub = await asyncio.to_thread(fetch_yt_subtitles, url, cookie, yt_proxy)
                 # 获取视频元数据（用 oEmbed API，零成本，失败不阻塞）
                 vid = _extract_video_id(url)
-                info = {}
                 if vid:
                     info = await asyncio.to_thread(get_video_info, vid, yt_proxy)
-                if sub and sub.get("segments"):
-                    pg("fetching_subtitles", "done", f"字幕获取成功 ({len(sub['segments'])}段)", 30)
-                    raw_text = json.dumps({
-                        "segments": sub["segments"],
-                        "language": sub.get("language", "en"),
-                        "full_text": sub.get("full_text", ""),
-                        "source": "youtube_transcript_api",
-                    }, ensure_ascii=False)
-                    return AdapterOutput(
-                        raw_text=raw_text,
-                        metadata=RawMetadata(
-                            language=sub.get("language", "en"),
-                            duration=sub["segments"][-1].get("end", 0) if sub["segments"] else 0,
-                            subtitle_language=sub.get("language"),
-                            source_title=info.get("title", ""),
-                            cover_url=info.get("thumbnail", ""),
-                            uploader=info.get("uploader", ""),
-                            platform="youtube",
-                        ),
-                        engine="youtube_transcript_api",
-                    )
             except Exception as e:
                 warnings.append(f"YouTube字幕拉取失败: {e}")
                 logger.debug("YouTube字幕拉取失败，回退下载: %s", e)
+
+            # PO Token / timedtext 被拦时，yt-dlp 往往还能拿到字幕轨
+            if not (sub and sub.get("segments")):
+                try:
+                    from .ytdlp_subtitle import fetch_subtitles as fetch_fallback_subs
+                    sub = await asyncio.to_thread(
+                        fetch_fallback_subs, url,
+                        _request_headers(url, cookie), self._get_proxy(url))
+                    if sub and sub.get("segments"):
+                        logger.info("YouTube 字幕：专用接口无结果，yt-dlp 兜底成功")
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("YouTube yt-dlp 字幕兜底失败: %s", e)
+
+            if sub and sub.get("segments"):
+                sub = {
+                    **sub,
+                    "title": sub.get("title") or info.get("title", ""),
+                    "cover_url": sub.get("cover_url") or info.get("thumbnail", ""),
+                    "uploader": sub.get("uploader") or info.get("uploader", ""),
+                }
+                pg("fetching_subtitles", "done", f"字幕获取成功 ({len(sub['segments'])}段)", 30)
+                return self._subtitle_output(sub, "youtube")
 
         # ── Step 1: 下载 ──
         pg("downloading", "running", "下载音频中...", 20)
@@ -429,6 +428,31 @@ class VideoAdapter(PipelineAdapter):
         except Exception:
             return None
         return info if isinstance(info, dict) else None
+
+    @staticmethod
+    def _subtitle_output(sub: dict, platform: str) -> AdapterOutput:
+        """字幕结果 → AdapterOutput（B站 / YouTube / yt-dlp 三个来源共用）。"""
+        lang = sub.get("language") or "zh"
+        source = sub.get("source") or f"{platform}_subtitle"
+        segments = sub.get("segments") or []
+        return AdapterOutput(
+            raw_text=json.dumps({
+                "segments": segments,
+                "language": lang,
+                "full_text": sub.get("full_text", ""),
+                "source": source,
+            }, ensure_ascii=False),
+            metadata=RawMetadata(
+                language=lang,
+                duration=segments[-1].get("end", 0) if segments else 0,
+                subtitle_language=lang,
+                source_title=sub.get("title", ""),
+                cover_url=sub.get("cover_url", ""),
+                uploader=sub.get("uploader", ""),
+                platform=platform,
+            ),
+            engine=source,
+        )
 
     @retry(max_attempts=3, base_delay=2.0)
     def _download(self, url: str, cookie: str = "",

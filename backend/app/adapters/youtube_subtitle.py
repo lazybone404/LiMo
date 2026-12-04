@@ -65,7 +65,7 @@ def _extract_video_id(url: str) -> str | None:
     """从 YouTube URL 提取 video ID"""
     patterns = [
         r"(?:v=|/v/|youtu\.be/)([A-Za-z0-9_-]{11})",
-        r"(?:embed/)([A-Za-z0-9_-]{11})",
+        r"(?:embed/|shorts/|live/)([A-Za-z0-9_-]{11})",
     ]
     for p in patterns:
         m = re.search(p, url)
@@ -150,15 +150,13 @@ def fetch_subtitles(video_url: str, cookie_str: str = "", proxy: str = "") -> di
         logger.info("无法提取 YouTube video ID: %s", video_url[:60])
         return None
 
-    # cookie：1.x 只能经 http_client（requests.Session）传
+    # cookie：1.x 只能经 http_client（requests.Session）传。
+    # 用项目统一的解析器，标准头 / DevTools 表格 / JSON 导出都能认 ——
+    # 直接 split(";") 会把表格粘成一条名为 "SESSDATA	..." 的 cookie。
+    from app.core.cookie_parser import parse_cookie_string
     http_client = requests.Session()
-    if cookie_str:
-        for pair in cookie_str.split(";"):
-            pair = pair.strip()
-            if "=" in pair:
-                k, _, v = pair.partition("=")
-                if k.strip():
-                    http_client.cookies.set(k.strip(), v.strip())
+    for k, v in parse_cookie_string(cookie_str).items():
+        http_client.cookies.set(k, v)
 
     # 代理：1.x 走 proxy_config 构造参数，不再改 os.environ
     proxy_config = GenericProxyConfig(http_url=proxy, https_url=proxy) if proxy else None
