@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useStore } from '../../store'
 import { submitTask, pendingCount, MAX_CONCURRENT } from '../../lib/task-queue'
-import { streamGenerate, getMarkdown, listEnabledModels, listProviders, ingestURL, ingestText, ingestFile, processImage, saveEngineBindings, ensureFolderPath, getErrorMessage, type EnabledModel, type Provider, type IngestErrorInfo } from '../../api/client'
+import { streamGenerate, getMarkdown, listEnabledModels, listProviders, ingestURL, ingestText, ingestFile, processImage, saveEngineBindings, ensureFolderPath, listFolders, listTranscripts, getErrorMessage, type EnabledModel, type Provider, type IngestErrorInfo } from '../../api/client'
 import { registerAbort, unregisterAbort } from '../../api/taskManager'
 import { cancelTask } from '../../api/taskManager'
 import { isJobActive } from '../../store/jobsSlice'
@@ -17,6 +17,7 @@ import { SourceListDialog, type ListImportOptions } from './SourceListDialog'
 import { useBatchImport } from './useBatchImport'
 import { planBatchUrls } from './batchImport'
 import { ingestOneUrl } from '../../lib/ingest-one'
+import { useSourceRun } from '../../lib/source-list-runner'
 import { batchTranscripts } from '../../api/transcripts'
 import type { SourceItem } from '../../api/sources'
 import { GenerateOptions } from './GenerateOptions'
@@ -178,6 +179,7 @@ export function GenPanel() {
   // 批量导入：`start()` 只识别文件并打开确认对话框，用户按「开始导入」后才逐个发请求。
   const batchImport = useBatchImport({ probeOpts, preOcr })
   const [listDialogOpen, setListDialogOpen] = useState(false)
+  const sourceRun = useSourceRun()
 
   // ── 引擎配置 ──
   const setCapabilities = useStore(s => s.setCapabilities)
@@ -495,20 +497,39 @@ export function GenPanel() {
       const dupIds: string[] = []
       let failed = 0
       try {
-        for (let i = 0; i < items.length; i++) {
-          if (ctrl.signal.aborted) break
-          setProcessing(taskKey, { kind: 'import', title: `清单导入 ${i + 1}/${items.length}` })
-          const out = await ingestOneUrl(items[i].url, probeOpts, ctrl.signal)
-          if (out.type === 'aborted') break
-          if (out.type === 'error') { failed++; continue }
-          const doc = out.doc
-          const isDup = doc.status === 'duplicate_url' || doc.status === 'duplicate_content'
-          if (!useStore.getState().docs.find(d => d.id === doc.id)) {
-            addDoc(optimisticDoc(doc, doc.sourceType || 'video'))
+        // 清单里已经标为「已导入」的条目默认不再发请求：导入只会得到 duplicate，
+        // 而每条都要先花 2–5 秒做一次 yt-dlp 元数据探测。勾了「移动已存在」时不能跳
+        // —— 那些条目的服务端 id 只有 ingest 的 duplicate 响应里才有。
+        const targets = opts.moveExisting ? items : items.filter(it => !it.imported)
+        const skipped = items.length - targets.length
+        let doneCount = 0
+
+        // 导入本身按 2 路并发。此前是严格串行，每篇 2–5 秒的元数据探测叠起来，
+        // 20 篇要一分多钟。上限刻意只有 2：视频站点对连续请求有风控，
+        // 再高会开始 412，反而更慢。
+        const worker = async () => {
+          while (!ctrl.signal.aborted) {
+            const item = targets[doneCount]
+            if (!item) break
+            doneCount++
+            setProcessing(taskKey, {
+              kind: 'import', title: `清单导入 ${doneCount}/${targets.length}`,
+            })
+            const out = await ingestOneUrl(item.url, probeOpts, ctrl.signal)
+            if (out.type === 'aborted') return
+            if (out.type === 'error') { failed++; continue }
+            const doc = out.doc
+            const isDup = doc.status === 'duplicate_url' || doc.status === 'duplicate_content'
+            if (!useStore.getState().docs.find(d => d.id === doc.id)) {
+              addDoc(optimisticDoc(doc, doc.sourceType || 'video'))
+            }
+            if (isDup) dupIds.push(doc.id)
+            else newIds.push(doc.id)
           }
-          if (isDup) dupIds.push(doc.id)
-          else newIds.push(doc.id)
         }
+        await Promise.all(Array.from(
+          { length: Math.min(2, targets.length) }, () => worker(),
+        ))
 
         const folderPath = opts.folder.trim()
         if (folderPath && (newIds.length > 0 || (opts.moveExisting && dupIds.length > 0))) {
@@ -532,8 +553,23 @@ export function GenPanel() {
           }
         }
 
+        // ⚠️ 移动 / 打标签只改了服务端；本地 `docs` 里还是导入时那条乐观条目
+        // （`folderId` 为空、`tags` 为空），文件夹树也没有新建的夹。不刷新的话
+        // 界面上看起来「根本没进文件夹 / 没打标签」，而服务端其实已经写好了。
+        if (newIds.length || dupIds.length) {
+          try {
+            const [folders, docs] = await Promise.all([listFolders(), listTranscripts()])
+            const store = useStore.getState()
+            if (Array.isArray(folders)) store.setFolders(folders)
+            if (Array.isArray(docs)) store.setDocs(docs)
+          } catch {
+            // 刷新失败不回滚导入结论：下次切到文档库会重新拉取
+          }
+        }
+
         const parts = [`成功 ${newIds.length} 篇`]
-        if (dupIds.length) parts.push(`已存在 ${dupIds.length} 篇`)
+        const dupTotal = dupIds.length + skipped
+        if (dupTotal) parts.push(`已存在 ${dupTotal} 篇`)
         if (failed) parts.push(`失败 ${failed} 篇`)
         addToast(`清单导入完成：${parts.join('，')}`, failed ? 'error' : 'success')
       } finally {
@@ -1152,6 +1188,9 @@ export function GenPanel() {
             >
               <Plus size={14} />
               <span>导入新内容</span>
+              {sourceRun?.phase === 'running' && (
+                <span className="ml-auto text-[10px] text-accent">清单抓取中 {sourceRun.fetched}</span>
+              )}
             </button>
           </div>
         ) : (

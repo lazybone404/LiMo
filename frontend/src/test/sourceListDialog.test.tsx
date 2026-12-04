@@ -107,6 +107,13 @@ describe('SourceListDialog', () => {
     expect(opts).toEqual({ folder: 'UP 名', tags: ['UP 名'], moveExisting: false })
   })
 
+  it('列表页可以返回来源选择（不关闭对话框）', async () => {
+    await openList()
+    fireEvent.click(document.querySelector('[data-back-to-pick]') as HTMLElement)
+    expect(document.querySelector('[data-source-input]')).toBeTruthy()
+    expect(document.querySelector('[data-source-list-dialog]')).toBeTruthy()
+  })
+
   it('切换筛选会清空已选（已选的永远是当前看得见的那批）', async () => {
     await openList()
     fireEvent.click(screen.getByText('全选当前 2 条'))

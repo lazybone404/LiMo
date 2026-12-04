@@ -177,6 +177,13 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
   const fetchList = (refresh = false) => {
     if (!sourceName || !input.trim()) return
     setError('')
+    // 新抓取开始前清掉上一份清单的选择与元信息：留着的话，新抓取在第一个事件
+    // 到达前出错，`items` 会回落成旧列表（看起来像「抓错了」），已选数也会指向
+    // 已经看不见的条目。
+    setLoaded(null)
+    setSelected(new Set())
+    setFolder('')
+    setTags('')
     setPhase('list')
     startSourceRun(sourceName, input.trim(), { refresh })
   }
@@ -204,6 +211,7 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
   const continueRun = () => {
     if (!loaded) return
     setError('')
+    setSelected(new Set())
     startSourceRun(sourceName, input, {
       resume: { cursor: loaded.cursor },
       seedItems: loaded.items,
@@ -233,6 +241,13 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
         onClick={e => e.stopPropagation()}>
 
         <div className="flex items-center gap-2 px-5 py-3.5 border-b border-border-light shrink-0">
+          {phase === 'list' && (
+            <button data-back-to-pick onClick={() => setPhase('pick')}
+              title="返回来源选择（不停止抓取）"
+              className="shrink-0 px-1.5 py-0.5 -ml-1 rounded text-[12px] text-muted hover:bg-surface-hover">
+              ‹ 来源
+            </button>
+          )}
           <h3 className="text-[15px] font-semibold">从清单导入</h3>
           {phase === 'list' && (
             <span className="text-[11px] text-disabled truncate">
@@ -266,6 +281,16 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
 
         {phase === 'pick' ? (
           <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+            {anyRunning && (
+              <div data-run-banner className="flex items-center gap-2 rounded-lg bg-accent/5 px-3 py-2 text-[11px] text-accent">
+                <Loader2 size={12} className="animate-spin" />
+                后台正在抓取 {run?.fetched || 0}{run?.total ? ` / ${run.total}` : ''} 条
+                <button onClick={() => {
+                  if (run) { setSourceName(run.source); setInput(run.input); setPhase('list') }
+                }} className="ml-auto rounded px-2 py-0.5 hover:bg-accent/10">回到进度</button>
+                <button onClick={() => stopSourceRun()} className="rounded px-2 py-0.5 text-error hover:bg-error/10">停止</button>
+              </div>
+            )}
             <div className="space-y-2">
               {sources.length > 1 && (
                 <label className="flex items-center gap-2 text-[12px] text-muted">
@@ -379,10 +404,6 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
                   上次取到第 {loaded?.cursor || '?'} 页 · 继续
                 </button>
               )}
-              <button data-back-to-pick onClick={() => setPhase('pick')}
-                className="text-muted hover:text-dimmed rounded px-2 py-0.5">
-                返回来源
-              </button>
               {!running && !anyRunning && (
                 <button onClick={() => fetchList(true)} className="flex items-center gap-1 text-muted hover:text-dimmed">
                   <RefreshCw size={11} />重新抓取
@@ -433,10 +454,10 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
                   placeholder="留空则不归类"
                   className="w-44 px-2 py-1 bg-surface rounded-md text-[11px] outline-none" />
               </label>
-              <label className="flex items-center gap-1 text-[11px] text-muted">
+              <label className="flex items-center gap-1 text-[11px] text-muted" title="默认自动加来源名（如 UP 名）；清空则不自动打标签">
                 标签
                 <input data-import-tags value={tags} onChange={e => setTags(e.target.value)}
-                  placeholder="逗号分隔"
+                  placeholder="默认加 UP 名"
                   className="w-40 px-2 py-1 bg-surface rounded-md text-[11px] outline-none" />
               </label>
               <label className="flex items-center gap-1.5 text-[11px] text-muted cursor-pointer">
