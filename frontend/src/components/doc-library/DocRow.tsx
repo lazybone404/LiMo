@@ -146,8 +146,15 @@ function DocRowImpl({
         )}
         {titleDraft === null ? (
           <>
-            {/* 类型用 4×16 竖条而不是 16×16 方块：省 12px 横向空间，26px 行里这很值 */}
-            <span aria-hidden className="w-1 h-4 rounded-full shrink-0" style={{ backgroundColor: colors.dot }} />
+            {/* 类型用 12px 图标（2026-12-04，用户反馈竖条认不出类型）：
+                颜色仍取 `TYPE_COLORS` 的类型色，形状由 `iconForType` 决定。 */}
+            <span
+              className="shrink-0 inline-flex items-center"
+              style={{ color: colors.text }}
+              title={SRC_LABEL[doc.sourceType] || '文档'}
+            >
+              <IconByName name={iconForType(doc.sourceType)} size={12} />
+            </span>
             {/* 「待转录」（2026-11-07）：只收纳了、正文还是占位文本。
                 ⚠️ 用文字而不是图标 —— 这个词只有两个字，而对应的图标（时钟 / 音频波形）
                 在 26px 行里会被读成「时长」「音轨」之类完全不同的意思。
