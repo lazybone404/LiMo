@@ -86,16 +86,27 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
     try { setRecent(await listSavedLists()) } catch { /* 最近清单读失败不影响抓取 */ }
   }, [])
 
-  // 打开时：有正在跑的抓取就直奔列表，否则回到选来源。
+  // 打开时：**正在跑**的抓取才直奔列表；已经结束的不算（它的清单在最近列表里，
+  // 重新打开应该先让用户选来源）。此前 `run ? 'list' : 'pick'` 会把上一次早已结束的
+  // 抓取当成当前状态，用户一打开就看到旧列表、也找不到取消入口。
   useEffect(() => {
     if (!open) return
     setError('')
-    setPhase(run ? 'list' : 'pick')
-    if (run) { setSourceName(run.source); setInput(run.input) }
+    const runningNow = run?.phase === 'running'
+    setPhase(runningNow ? 'list' : 'pick')
+    if (runningNow && run) { setSourceName(run.source); setInput(run.input) }
     void reloadRecent()
     // 只在「打开」这一跳执行，不跟随 run 的每次变化重跑
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
+
+  // Esc 关闭（关闭不停止抓取，见顶部标题栏按钮）
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, onClose])
 
   useEffect(() => {
     if (!sourceName && sources.length) setSourceName(sources[0].name)
@@ -110,6 +121,8 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
   const cursor = live?.cursor || loaded?.cursor || ''
   const partial = !live && loaded ? !loaded.complete : false
   const running = live?.phase === 'running'
+  /** 任意一次抓取在跑 —— 打开的是别的清单时也要能停掉后台那次 */
+  const anyRunning = run?.phase === 'running'
 
   // 默认文件夹 / 标签跟随抓回来的 meta，用户改过就不再覆盖
   useEffect(() => {
@@ -227,8 +240,17 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
               {input ? ` · ${input}` : ''}
             </span>
           )}
-          <span className="ml-auto text-[11px] text-disabled tabular-nums">
-            {running ? `已取 ${live?.fetched || 0}${live?.total ? ` / ${live.total}` : ''}` : `${items.length} 条`}
+          {anyRunning && (
+            <button data-stop-source onClick={() => stopSourceRun()}
+              title="停止后台抓取；已取到的部分会保存"
+              className="ml-auto shrink-0 px-2 py-0.5 rounded text-[11px] text-error hover:bg-error/10">
+              停止抓取
+            </button>
+          )}
+          <span className={`${anyRunning ? '' : 'ml-auto'} text-[11px] text-disabled tabular-nums`}>
+            {anyRunning
+              ? `已取 ${run?.fetched || 0}${run?.total ? ` / ${run.total}` : ''}`
+              : `${items.length} 条`}
           </span>
           <button onClick={onClose} title="关闭（抓取不会停止）" className="w-6 h-6 rounded-md hover:bg-surface-hover flex items-center justify-center">
             <X size={13} className="text-disabled" />
@@ -357,7 +379,11 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
                   上次取到第 {loaded?.cursor || '?'} 页 · 继续
                 </button>
               )}
-              {!running && (
+              <button data-back-to-pick onClick={() => setPhase('pick')}
+                className="text-muted hover:text-dimmed rounded px-2 py-0.5">
+                返回来源
+              </button>
+              {!running && !anyRunning && (
                 <button onClick={() => fetchList(true)} className="flex items-center gap-1 text-muted hover:text-dimmed">
                   <RefreshCw size={11} />重新抓取
                 </button>
@@ -418,7 +444,8 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
                   onChange={e => setMoveExisting(e.target.checked)} className="accent-accent" />
                 把已导入的移到该文件夹
               </label>
-              <button onClick={onClose} className="ml-auto px-3 py-1.5 rounded-lg text-[12px] text-dimmed hover:bg-surface-hover">关闭</button>
+              <button onClick={onClose} title="关闭对话框；正在进行的抓取不会被取消"
+                className="ml-auto px-3 py-1.5 rounded-lg text-[12px] text-dimmed hover:bg-surface-hover">关闭</button>
               <button data-source-import onClick={doImport} disabled={selected.size === 0}
                 className="px-3 py-1.5 rounded-lg text-[12px] bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-40">
                 导入 {selected.size} 篇

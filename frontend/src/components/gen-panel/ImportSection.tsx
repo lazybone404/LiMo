@@ -4,6 +4,7 @@ import { EngineSelect, type EngineOption } from './EngineSelect'
 import { getSubScenario, DROP_ACCEPT, INPUT_TYPE_LABELS, IMPORTING_LABELS } from './constants'
 import { planBatchUrls } from './batchImport'
 import { useStore } from '../../store'
+import { useSourceRun } from '../../lib/source-list-runner'
 import { formatSize } from '../../lib/format'
 
 const MEDIA_INPUT_TYPES = ['video', 'image', 'file']
@@ -125,6 +126,7 @@ export function ImportSection(props: Props) {
   // 动态文件子类型：从 capabilities 获取
   const caps = useStore(s => s.capabilities)
   const sourcePlugins = caps?.sourcePlugins || []
+  const sourceRun = useSourceRun()
   const fileTypes = useMemo(() => {
     return Object.keys(caps?.fileTypeMap || {})
   }, [caps])
@@ -461,7 +463,9 @@ export function ImportSection(props: Props) {
           className="w-full py-1.5 px-3 rounded-lg border border-dashed border-border-default text-[11px] text-muted hover:border-accent hover:text-accent hover:bg-accent/5 transition-colors flex items-center justify-center gap-1.5">
           <List size={12} />
           从清单导入
-          <span className="text-[10px] text-disabled">按来源批量</span>
+          <span className="text-[10px] text-disabled">
+            {sourceRun?.phase === 'running' ? `抓取中 ${sourceRun.fetched}` : '按来源批量'}
+          </span>
         </button>
       </>
     )}

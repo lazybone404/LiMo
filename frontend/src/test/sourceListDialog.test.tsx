@@ -23,8 +23,9 @@ vi.mock('../api/sources', async (importOriginal) => {
   }
 })
 
+const runnerRef = vi.hoisted(() => ({ state: null as unknown }))
 vi.mock('../lib/source-list-runner', () => ({
-  useSourceRun: () => null,
+  useSourceRun: () => runnerRef.state,
   startSourceRun: vi.fn(),
   stopSourceRun: vi.fn(),
 }))
@@ -48,6 +49,7 @@ const DETAIL: SourceListDetail = {
 }
 
 beforeEach(() => {
+  runnerRef.state = null
   useStore.setState({
     capabilities: {
       sourcePlugins: [{
@@ -65,6 +67,19 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('SourceListDialog', () => {
+  it('打开时只有**正在跑**的抓取才直奔列表；已结束的回到选来源', async () => {
+    runnerRef.state = {
+      key: 'bili::777', source: 'bili', input: '777', phase: 'done',
+      items: [{ url: 'https://old/1', title: '旧抓取条目' }], meta: {},
+      fetched: 1, total: 1, cursor: '1', error: null, complete: true, savedAt: '',
+    }
+    render(<SourceListDialog open onClose={() => {}} onImport={vi.fn()} />)
+    // 选来源界面在（最近清单标题可见），而不是直接展示旧抓取的列表
+    expect(await screen.findByText('最近获取的清单')).toBeTruthy()
+    expect(screen.queryByText('旧抓取条目')).toBeNull()
+    expect(document.querySelector('[data-source-input]')).toBeTruthy()
+  })
+
   const openList = async (onImport = vi.fn()) => {
     const utils = render(<SourceListDialog open onClose={() => {}} onImport={onImport} />)
     const row = await screen.findByText('UP 名')
