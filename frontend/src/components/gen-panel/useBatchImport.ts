@@ -19,6 +19,7 @@ import { useStore } from '../../store'
 import { ingestFile, ingestText, ingestURL, type ProbeOnlyOptions } from '../../api/ingest'
 import { processImage } from '../../api/generate'
 import { registerAbort, unregisterAbort } from '../../api/taskManager'
+import { registerBatchRun, unregisterBatchRun } from '../../lib/batch-runs'
 import { optimisticDoc } from '../../lib/docEntry'
 import {
   WARN_FILE_BYTES,
@@ -185,6 +186,11 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
     cancelledRef.current = false
     setPhase('running')
 
+    // 与批量转录同一入口：TaskPanel 的「取消全部」够不到这里的 cancelledRef
+    const runKey = registerBatchRun(() => {
+      cancelledRef.current = true
+      ctrlRef.current?.abort()
+    })
     let result: BatchImportResult = { done: 0, duplicate: 0, failed: 0, skipped: 0 }
     /** 第一篇真正新入库、且不是待转录的文档，用于完成后切换视图。 */
     let firstNewId = ''
@@ -289,6 +295,7 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
       }
     }
 
+    unregisterBatchRun(runKey)
     setPhase('done')
     if (firstNewId) {
       const s = useStore.getState()

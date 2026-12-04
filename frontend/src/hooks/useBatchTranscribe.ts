@@ -29,6 +29,7 @@ import { retranscribe } from '../api/transcripts'
 import { registerAbort } from '../api/taskManager'
 import { applyTranscriptionResult } from './useStartTranscription'
 import { clearQueue, markQueueIdle, markQueueRunning, saveQueue } from '../lib/batch-queue'
+import { registerBatchRun, unregisterBatchRun } from '../lib/batch-runs'
 
 export type TranscribePhase = 'confirm' | 'running' | 'done'
 
@@ -138,6 +139,11 @@ export function useBatchTranscribe() {
 
     let done = 0
     let failed = 0
+    // TaskPanel 的「取消全部」通过这里停下整批；它够不到本 hook 的 cancelledRef。
+    const runKey = registerBatchRun(() => {
+      cancelledRef.current = true
+      ctrlRef.current?.abort()
+    })
 
     try {
       for (const item of list) {
@@ -192,6 +198,7 @@ export function useBatchTranscribe() {
         done++
       }
     } finally {
+      unregisterBatchRun(runKey)
       // 收尾**无条件执行**。放在循环后面普通语句里的写法，只要循环体里有一处意料之外的
       // 抛错，`phase` 就永远停在 `running`：对话框出不来结果、快照还写着「在跑」，
       // 恢复入口也不会再出现，而界面上没有任何报错。

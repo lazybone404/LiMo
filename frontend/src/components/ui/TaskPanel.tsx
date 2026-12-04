@@ -9,6 +9,7 @@ import { cancelQueued } from '../../lib/task-queue'
 import { useElapsed } from '../../hooks/useElapsed'
 import { isUpdateBusy } from '../../store/updateSlice'
 import { isJobActive } from '../../store/jobsSlice'
+import { cancelAllBatchRuns } from '../../lib/batch-runs'
 import type { JobInfo } from '../../api/jobs'
 import { formatSize } from '../../lib/format'
 
@@ -208,7 +209,7 @@ export function TaskPanel() {
         <footer className="border-t border-border-light px-4 py-2 bg-surface flex justify-between items-center">
           <span className="text-[10px] text-disabled">拖拽移动</span>
           <button
-            onClick={() => { entries.forEach(([id, t]) => {
+            onClick={() => { cancelAllBatchRuns(); entries.forEach(([id, t]) => {
               // 排队中的从队列摘，其余走后端取消（P2-7：逐条精确取消，不归一成前缀）
               if (t.status === 'queued') { cancelQueued(id); setProcessing(id, null); return }
               const baseKey = id.startsWith('__import__') ? id : id.includes('__') ? id.slice(0, id.indexOf('__')) : id
