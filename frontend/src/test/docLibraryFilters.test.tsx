@@ -61,12 +61,14 @@ function doc(over: Partial<DocEntry> & { id: string }): DocEntry {
 
 const rows = (c: HTMLElement) => c.querySelectorAll('[data-doc-row]')
 /** 某个小节**内部**的 chip —— 选择器必须限定在节内：folder 与 type 都有一个 `__all__` */
-const chips = (c: HTMLElement, section: string) =>
-  c.querySelectorAll(`[data-filter-section="${section}"] [data-chip]`)
-const toggle = (c: HTMLElement, id: string) => c.querySelector(`[data-filter-section-toggle="${id}"]`) as HTMLElement
+// 浮层内容 Portal 到 body，选择器必须以 document 为根（不能限定在 render 容器里）
+const chips = (_c: HTMLElement, section: string) =>
+  document.querySelectorAll(`[data-filter-section="${section}"] [data-chip]`)
+const toggle = (_c: HTMLElement, id: string) =>
+  document.querySelector(`[data-filter-section-toggle="${id}"]`) as HTMLElement
 /** 打开筛选浮层（2026-12-04 起它是唯一入口；常驻筛选区已删除） */
-const openFilters = (c: HTMLElement) =>
-  fireEvent.click(c.querySelector('[data-filter-popover-toggle]') as HTMLElement)
+const openFilters = (_c: HTMLElement) =>
+  fireEvent.click(document.querySelector('[data-filter-popover-toggle]') as HTMLElement)
 
 beforeEach(() => {
   localStorage.clear()
@@ -88,15 +90,15 @@ afterEach(() => {
 describe('浮层开合（2026-12-04 起唯一入口）', () => {
   it('浮层关闭：所有小节不进 DOM（不是 CSS 隐藏）', () => {
     const { container } = render(<DocLibrary />)
-    expect(container.querySelectorAll('[data-filter-section]').length).toBe(0)
+    expect(document.querySelectorAll('[data-filter-section]').length).toBe(0)
 
     openFilters(container)
-    expect(container.querySelectorAll('[data-filter-section]').length).toBeGreaterThan(0)
+    expect(document.querySelectorAll('[data-filter-section]').length).toBeGreaterThan(0)
 
     fireEvent.click(container.querySelector('[data-filter-popover-toggle]') as HTMLElement)
     // ⚠️ 对照（有区分力）：把浮层实现成 `hidden` / `max-h-0 overflow-hidden`（省空间、
     // DOM 还在），上面那条仍是 0，本断言红。
-    expect(container.querySelectorAll('[data-filter-section]').length).toBe(0)
+    expect(document.querySelectorAll('[data-filter-section]').length).toBe(0)
   })
 
   it('小节折叠是**独立**的：收起一节不动另一节', () => {
@@ -134,7 +136,7 @@ describe('摘要与小节级清除', () => {
     expect(chips(container, 'type').length).toBe(0)
     // ⚠️ 对照（有区分力）：摘要写成 `activeType ? '已筛选' : ''`（有文案无信息），
     // 或干脆不渲染摘要 → 本断言红。
-    expect(container.querySelector('[data-filter-summary="type"]')?.textContent).toContain('PDF')
+    expect(document.querySelector('[data-filter-summary="type"]')?.textContent).toContain('PDF')
   })
 
   it('摘要旁的 × 就地清除该条件（不必先展开）', () => {
@@ -142,14 +144,14 @@ describe('摘要与小节级清除', () => {
     const { container } = render(<DocLibrary />)
     openFilters(container)
     fireEvent.click(toggle(container, 'type'))
-    fireEvent.click(container.querySelector('[data-filter-clear="type"]') as HTMLElement)
+    fireEvent.click(document.querySelector('[data-filter-clear="type"]') as HTMLElement)
     expect(useStore.getState().activeType).toBe('')
   })
 
   it('无激活条件时不渲染摘要（不留空位）', () => {
     const { container } = render(<DocLibrary />)
     openFilters(container)
-    expect(container.querySelector('[data-filter-summary="type"]')).toBeNull()
+    expect(document.querySelector('[data-filter-summary="type"]')).toBeNull()
   })
 })
 
@@ -167,7 +169,7 @@ describe('标签小节', () => {
     const { container } = render(<DocLibrary />)
     openFilters(container)
 
-    const last = container.querySelector('[data-chip="标签13"]') as HTMLElement
+    const last = document.querySelector('[data-chip="标签13"]') as HTMLElement
     // ⚠️ 对照（有区分力）：恢复 `tagFacets.slice(0, 12)`（或「slice(0,12) + 已选补回」这种
     // 部分修正——已选的能显示，但第 13 个**未选**标签依然够不到）→ 本断言红。
     expect(last).toBeTruthy()
@@ -201,7 +203,7 @@ describe('标题关键词与搜索框的分工', () => {
     const { container } = render(<DocLibrary />)
     openFilters(container)
 
-    fireEvent.change(container.querySelector('[data-title-filter]') as HTMLElement, { target: { value: '论文' } })
+    fireEvent.change(document.querySelector('[data-title-filter]') as HTMLElement, { target: { value: '论文' } })
 
     // 等过搜索的 debounce 窗口（250ms）——若这条路走了 FTS，早就发出请求了
     await new Promise(r => setTimeout(r, 350))
@@ -228,7 +230,7 @@ describe('日期范围', () => {
     openFilters(container)
     expect(rows(container).length).toBe(2)
 
-    fireEvent.click(container.querySelector('[data-chip="week"]') as HTMLElement)
+    fireEvent.click(document.querySelector('[data-chip="week"]') as HTMLElement)
     // ⚠️ 对照（有区分力）：「本周」实现成 `now - 6d ~ now`（看着更「宽松友好」的实现）→
     // 上周日那篇也被带出来，本断言红。
     expect(rows(container).length).toBe(1)
@@ -242,7 +244,7 @@ describe('日期范围', () => {
     const { container } = render(<DocLibrary />)
     openFilters(container)
 
-    const chip = container.querySelector('[data-chip="today"]') as HTMLElement
+    const chip = document.querySelector('[data-chip="today"]') as HTMLElement
     fireEvent.click(chip)
     expect(useStore.getState().dateFrom).not.toBeNull()
     fireEvent.click(chip)
@@ -266,7 +268,7 @@ describe('正文状态筛选', () => {
     expect(rows(container).length).toBe(3)
     // chip 上的计数与筛选同源：写成 `transcribeState === 'done'` 时这里会是 1，而实筛 2 条
     const chip = (v: string) =>
-      container.querySelector(`[data-filter-section="transcribe"] [data-chip="${v}"]`) as HTMLElement
+      document.querySelector(`[data-filter-section="transcribe"] [data-chip="${v}"]`) as HTMLElement
     expect(chip('pending').textContent).toContain('1')
     expect(chip('done').textContent).toContain('2')
 
@@ -297,7 +299,7 @@ describe('清除全部', () => {
     openFilters(container)
     expect(container.querySelector('[data-filter-badge]')?.textContent).toContain('6')
 
-    fireEvent.click(container.querySelector('[data-filter-popover-clear]') as HTMLElement)
+    fireEvent.click(document.querySelector('[data-filter-popover-clear]') as HTMLElement)
     const s = useStore.getState()
     expect([s.activeFolderId, s.activeType, s.activeTranscribe, s.titleFilter, s.dateFrom, s.dateTo])
       .toEqual([null, '', '', '', null, null])
@@ -319,7 +321,7 @@ describe('筛选变更清空选择（同一次 set 内原子发生）', () => {
     openFilters(container)
     expect(useStore.getState().selectedIds.size).toBe(1)
 
-    fireEvent.change(container.querySelector('[data-title-filter]') as HTMLElement, { target: { value: '论' } })
+    fireEvent.change(document.querySelector('[data-title-filter]') as HTMLElement, { target: { value: '论' } })
     // 同步断言：没有 await —— 「下一帧才清」的实现（组件 effect）在这里会红
     expect(useStore.getState().selectedIds.size).toBe(0)
   })

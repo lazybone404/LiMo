@@ -182,17 +182,17 @@ describe('密度（详细 / 简略）', () => {
     // 常驻筛选区已删除：不点开浮层时，两种密度都是 0 个小节在 DOM 里
     // ⚠️ 对照（有区分力）：把浮层改成 `hidden`（省空间但 DOM 还在），
     // 数量仍 > 0，本断言红。
-    expect(container.querySelectorAll('[data-filter-section]').length).toBe(0)
+    expect(document.querySelectorAll('[data-filter-section]').length).toBe(0)
     expect(container.querySelector('[data-filter-popover-toggle]')).toBeTruthy()
     expect(container.querySelector('[data-search-input]')).toBeTruthy()
 
     fireEvent.click(container.querySelector('[data-filter-popover-toggle]') as HTMLElement)
-    expect(container.querySelectorAll('[data-filter-section]').length).toBeGreaterThan(0)
+    expect(document.querySelectorAll('[data-filter-section]').length).toBeGreaterThan(0)
 
     // 切到简略：浮层状态由父级持有，仍然开着；关掉后小节全部离场
     fireEvent.click(container.querySelector('[data-density="compact"]') as HTMLElement)
     fireEvent.mouseDown(document.body)
-    expect(container.querySelectorAll('[data-filter-section]').length).toBe(0)
+    expect(document.querySelectorAll('[data-filter-section]').length).toBe(0)
     expect(container.querySelector('[data-search-input]')).toBeTruthy()
   })
 
@@ -205,16 +205,16 @@ describe('密度（详细 / 简略）', () => {
     const { container } = render(<DocLibrary />)
     fireEvent.click(container.querySelector('[data-density="compact"]') as HTMLElement)
     fireEvent.click(container.querySelector('[data-filter-popover-toggle]') as HTMLElement)
-    expect(container.querySelector('[data-filter-popover]')).toBeTruthy()
+    expect(document.querySelector('[data-filter-popover]')).toBeTruthy()
 
     // 原生 mousedown 派到 body（组件监听的是 document，不是 React 合成事件）
     fireEvent.mouseDown(document.body)
-    expect(container.querySelector('[data-filter-popover]')).toBeNull()
+    expect(document.querySelector('[data-filter-popover]')).toBeNull()
 
     // 浮层**内部**的 mousedown 不关（按钮与浮层同在一个 rootRef 内，`contains` 划的内外界）
     fireEvent.click(container.querySelector('[data-filter-popover-toggle]') as HTMLElement)
-    fireEvent.mouseDown(container.querySelector('[data-filter-popover]') as HTMLElement)
-    expect(container.querySelector('[data-filter-popover]')).toBeTruthy()
+    fireEvent.mouseDown(document.querySelector('[data-filter-popover]') as HTMLElement)
+    expect(document.querySelector('[data-filter-popover]')).toBeTruthy()
   })
 
   const inFolders = () => [doc({ id: 'a', folderId: 'f1' }), doc({ id: 'b', folderId: 'f1' })]
@@ -305,7 +305,7 @@ describe('密度（详细 / 简略）', () => {
     cleanup()
     const c2 = render(<DocLibrary />).container
     expect(c2.querySelector('[data-density="compact"]')?.className).toContain('text-accent')
-    expect(c2.querySelectorAll('[data-filter-section]').length).toBe(0)
+    expect(document.querySelectorAll('[data-filter-section]').length).toBe(0)
   })
 })
 
@@ -342,7 +342,7 @@ describe('已激活筛选 chip（2026-12-04）', () => {
     expect(chip.textContent).toContain('PDF')
 
     fireEvent.click(chip.querySelector('button') as HTMLElement)
-    expect(container.querySelector('[data-filter-popover]')).toBeTruthy()
+    expect(document.querySelector('[data-filter-popover]')).toBeTruthy()
 
     fireEvent.click(container.querySelector('[data-active-filter-clear="type"]') as HTMLElement)
     expect(useStore.getState().activeType).toBe('')
