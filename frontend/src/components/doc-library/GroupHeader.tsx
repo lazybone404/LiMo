@@ -172,7 +172,11 @@ export function GroupHeader({
     <div
       data-group-header={group.key}
       data-group-depth={depth}
-      className={`rounded-lg ${hover ? 'bg-accent/10 ring-1 ring-accent/40' : selected ? 'bg-accent/15' : ''}`}
+      // 2026-12-04：组头在组内滚动时贴顶 —— 文件夹多（每个 UP 一个夹 + 合集子夹）时，
+      // 滚到一半会失去「现在在哪个夹里」的参照。默认底色必须不透明，否则子行会透上来。
+      className={`sticky top-0 z-10 rounded-lg ${
+        hover ? 'bg-accent/10 ring-1 ring-accent/40' : selected ? 'bg-accent/15' : 'bg-elevated'
+      }`}
       {...(canEdit && onContextMenu
         ? { onContextMenu: (e: React.MouseEvent) => onContextMenu(e, group.ref) }
         : {})}

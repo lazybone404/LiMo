@@ -52,10 +52,6 @@ vi.mock('../api/client', async (importOriginal) => {
 
 const { DocLibrary } = await import('../components/doc-library/DocLibrary')
 
-/** 与 `docLibraryPrefs.ts` 的私有 KEY 同值（那是模块内常量，未导出） */
-const PREFS_KEY = 'mbw_docLibPrefs'
-const seedPrefs = (p: Record<string, unknown>) => localStorage.setItem(PREFS_KEY, JSON.stringify(p))
-
 function doc(over: Partial<DocEntry> & { id: string }): DocEntry {
   return {
     title: `文档 ${over.id}`, sourceType: 'pdf', engine: 'e',
@@ -68,6 +64,9 @@ const rows = (c: HTMLElement) => c.querySelectorAll('[data-doc-row]')
 const chips = (c: HTMLElement, section: string) =>
   c.querySelectorAll(`[data-filter-section="${section}"] [data-chip]`)
 const toggle = (c: HTMLElement, id: string) => c.querySelector(`[data-filter-section-toggle="${id}"]`) as HTMLElement
+/** 打开筛选浮层（2026-12-04 起它是唯一入口；常驻筛选区已删除） */
+const openFilters = (c: HTMLElement) =>
+  fireEvent.click(c.querySelector('[data-filter-popover-toggle]') as HTMLElement)
 
 beforeEach(() => {
   localStorage.clear()
@@ -86,42 +85,42 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('两级折叠', () => {
-  it('区头折叠：**所有**小节不进 DOM（不是 CSS 隐藏）', () => {
+describe('浮层开合（2026-12-04 起唯一入口）', () => {
+  it('浮层关闭：所有小节不进 DOM（不是 CSS 隐藏）', () => {
     const { container } = render(<DocLibrary />)
-    const n = container.querySelectorAll('[data-filter-section]').length
-    expect(n).toBeGreaterThan(0)
-
-    fireEvent.click(container.querySelector('[data-filter-area-toggle]') as HTMLElement)
-    // ⚠️ 对照（有区分力）：把整区实现成 `hidden` / `max-h-0 overflow-hidden`（省空间、
-    // DOM 还在），下面这条仍是 n，本断言红。
     expect(container.querySelectorAll('[data-filter-section]').length).toBe(0)
-    // 头部留着 —— 它是重新展开的入口
-    expect(container.querySelector('[data-filter-area-toggle]')).toBeTruthy()
+
+    openFilters(container)
+    expect(container.querySelectorAll('[data-filter-section]').length).toBeGreaterThan(0)
+
+    fireEvent.click(container.querySelector('[data-filter-popover-toggle]') as HTMLElement)
+    // ⚠️ 对照（有区分力）：把浮层实现成 `hidden` / `max-h-0 overflow-hidden`（省空间、
+    // DOM 还在），上面那条仍是 0，本断言红。
+    expect(container.querySelectorAll('[data-filter-section]').length).toBe(0)
   })
 
   it('小节折叠是**独立**的：收起一节不动另一节', () => {
     const { container } = render(<DocLibrary />)
-    // 默认只展开 folder 节；先展开 type
-    fireEvent.click(toggle(container, 'type'))
+    openFilters(container)
+    // 浮层内默认**全展开**：两节都有 chip
     expect(chips(container, 'type').length).toBeGreaterThan(0)
     expect(chips(container, 'folder').length).toBeGreaterThan(0)
 
     fireEvent.click(toggle(container, 'type'))
-    // ⚠️ 对照（有区分力）：只做一级折叠（小节头不可点 / 点了没反应），本条仍是 12 个 chip，红。
+    // ⚠️ 对照（有区分力）：只做一级（小节头不可点 / 点了没反应），本条仍是全部 chip，红。
     expect(chips(container, 'type').length).toBe(0)
-    // 独立性：folder 节一个 chip 都没少
     expect(chips(container, 'folder').length).toBeGreaterThan(0)
   })
 
-  it('展开状态是持久化偏好（跨重挂载保留）', () => {
+  it('每次打开都恢复全展开（开合**不**落盘）', () => {
     const { container } = render(<DocLibrary />)
-    fireEvent.click(toggle(container, 'date'))
-    expect(JSON.parse(localStorage.getItem(PREFS_KEY) || '{}').expandedSections).toContain('date')
+    openFilters(container)
+    fireEvent.click(toggle(container, 'type'))
+    expect(chips(container, 'type').length).toBe(0)
 
-    cleanup()
-    const c2 = render(<DocLibrary />).container
-    expect(chips(c2, 'date').length).toBeGreaterThan(0)
+    fireEvent.click(container.querySelector('[data-filter-popover-toggle]') as HTMLElement)
+    openFilters(container)
+    expect(chips(container, 'type').length).toBeGreaterThan(0)
   })
 })
 
@@ -129,7 +128,9 @@ describe('摘要与小节级清除', () => {
   it('收起的小节标题行显示**具体值**（不是「已筛选」）', () => {
     useStore.setState({ activeType: 'pdf' })
     const { container } = render(<DocLibrary />)
-    // 默认 type 节是收起的 → 内容不进 DOM，但摘要必须在
+    openFilters(container)
+    // 浮层默认展开 → 先收起 type 节，内容才离场
+    fireEvent.click(toggle(container, 'type'))
     expect(chips(container, 'type').length).toBe(0)
     // ⚠️ 对照（有区分力）：摘要写成 `activeType ? '已筛选' : ''`（有文案无信息），
     // 或干脆不渲染摘要 → 本断言红。
@@ -139,12 +140,15 @@ describe('摘要与小节级清除', () => {
   it('摘要旁的 × 就地清除该条件（不必先展开）', () => {
     useStore.setState({ activeType: 'pdf' })
     const { container } = render(<DocLibrary />)
+    openFilters(container)
+    fireEvent.click(toggle(container, 'type'))
     fireEvent.click(container.querySelector('[data-filter-clear="type"]') as HTMLElement)
     expect(useStore.getState().activeType).toBe('')
   })
 
   it('无激活条件时不渲染摘要（不留空位）', () => {
     const { container } = render(<DocLibrary />)
+    openFilters(container)
     expect(container.querySelector('[data-filter-summary="type"]')).toBeNull()
   })
 })
@@ -159,9 +163,9 @@ describe('标签小节', () => {
     doc({ id: `d${i}`, tags: [`标签${String(i + 1).padStart(2, '0')}`] }))
 
   it('**没有** 12 个上限：第 13 个标签可点且能激活', () => {
-    seedPrefs({ expandedSections: ['tag'] })
     useStore.setState({ docs: manyTags() })
     const { container } = render(<DocLibrary />)
+    openFilters(container)
 
     const last = container.querySelector('[data-chip="标签13"]') as HTMLElement
     // ⚠️ 对照（有区分力）：恢复 `tagFacets.slice(0, 12)`（或「slice(0,12) + 已选补回」这种
@@ -172,7 +176,6 @@ describe('标签小节', () => {
   })
 
   it('已选标签**置顶**（低频标签选中后不会被排到末尾看不见的地方）', () => {
-    seedPrefs({ expandedSections: ['tag'] })
     // 「热门」出现 3 次（频次降序排第一）；「冷门」只 1 次（排最后）
     useStore.setState({
       docs: [
@@ -182,6 +185,7 @@ describe('标签小节', () => {
       activeTags: ['冷门'],
     })
     const { container } = render(<DocLibrary />)
+    openFilters(container)
     const all = [...chips(container, 'tag')].map(e => e.getAttribute('data-chip'))
     // ⚠️ 对照（有区分力）：直接用 `collectTagFacets` 的顺序（不置顶）→ 首位是「热门」，红。
     // （这条在标签多到要滚动时才真正影响可用性，但它是个不能用肉眼看出来的顺序错。）
@@ -191,11 +195,11 @@ describe('标签小节', () => {
 
 describe('标题关键词与搜索框的分工', () => {
   it('只填标题关键词 → **不**打 /api/search（纯内存筛选）', async () => {
-    seedPrefs({ expandedSections: ['title'] })
     useStore.setState({
       docs: [doc({ id: 'a', title: '论文A' }), doc({ id: 'b', title: '另一篇' })],
     })
     const { container } = render(<DocLibrary />)
+    openFilters(container)
 
     fireEvent.change(container.querySelector('[data-title-filter]') as HTMLElement, { target: { value: '论文' } })
 
@@ -214,7 +218,6 @@ describe('日期范围', () => {
     // 2026-09-25 是周五 → 本周一是 09-21；而「最近 7 天」= 09-19 起
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-25T12:00:00'))
-    seedPrefs({ expandedSections: ['date'] })
     useStore.setState({
       docs: [
         doc({ id: 'today', createdAt: '2026-09-25T08:00:00' }),
@@ -222,6 +225,7 @@ describe('日期范围', () => {
       ],
     })
     const { container } = render(<DocLibrary />)
+    openFilters(container)
     expect(rows(container).length).toBe(2)
 
     fireEvent.click(container.querySelector('[data-chip="week"]') as HTMLElement)
@@ -234,9 +238,9 @@ describe('日期范围', () => {
   it('再点一次已激活的快捷项 = 取消（不落到「全部」）', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-25T12:00:00'))
-    seedPrefs({ expandedSections: ['date'] })
     useStore.setState({ docs: [doc({ id: 'today', createdAt: '2026-09-25T08:00:00' })] })
     const { container } = render(<DocLibrary />)
+    openFilters(container)
 
     const chip = container.querySelector('[data-chip="today"]') as HTMLElement
     fireEvent.click(chip)
@@ -248,7 +252,6 @@ describe('日期范围', () => {
 
 describe('正文状态筛选', () => {
   it('筛「待转录」只留只收纳的；筛「已转录」把缺键的历史文档也算进来', () => {
-    seedPrefs({ expandedSections: ['transcribe'] })
     useStore.setState({
       docs: [
         // ⚠️ `legacy` 整个字段都没有 —— 真实库里这类文档占绝大多数
@@ -258,6 +261,7 @@ describe('正文状态筛选', () => {
       ],
     })
     const { container } = render(<DocLibrary />)
+    openFilters(container)
 
     expect(rows(container).length).toBe(3)
     // chip 上的计数与筛选同源：写成 `transcribeState === 'done'` 时这里会是 1，而实筛 2 条
@@ -282,7 +286,6 @@ describe('正文状态筛选', () => {
 
 describe('清除全部', () => {
   it('一次清掉六个维度，但**保留**搜索词（搜索框不在筛选区里）', () => {
-    seedPrefs({ expandedSections: ['folder'] })
     useStore.setState({
       docs: [doc({ id: 'a', folderId: 'f1' })],
       folders: [{ id: 'f1', name: '工作', createdAt: '2026-01-01T00:00:00', count: 0 }],
@@ -291,9 +294,10 @@ describe('清除全部', () => {
       searchQuery: '保留我', selectedIds: new Set(['a']),
     })
     const { container } = render(<DocLibrary />)
-    expect(container.querySelector('[data-filter-count]')?.textContent).toContain('6')
+    openFilters(container)
+    expect(container.querySelector('[data-filter-badge]')?.textContent).toContain('6')
 
-    fireEvent.click(container.querySelector('[data-filter-clear-all]') as HTMLElement)
+    fireEvent.click(container.querySelector('[data-filter-popover-clear]') as HTMLElement)
     const s = useStore.getState()
     expect([s.activeFolderId, s.activeType, s.activeTranscribe, s.titleFilter, s.dateFrom, s.dateTo])
       .toEqual([null, '', '', '', null, null])
@@ -308,11 +312,11 @@ describe('清除全部', () => {
 
 describe('筛选变更清空选择（同一次 set 内原子发生）', () => {
   it('改任一筛选条件 → selectedIds 立即清空（不留时序窗口）', async () => {
-    seedPrefs({ expandedSections: ['title'] })
     useStore.setState({
       docs: [doc({ id: 'a', title: '论文A' })], selectedIds: new Set(['a']),
     })
     const { container } = render(<DocLibrary />)
+    openFilters(container)
     expect(useStore.getState().selectedIds.size).toBe(1)
 
     fireEvent.change(container.querySelector('[data-title-filter]') as HTMLElement, { target: { value: '论' } })

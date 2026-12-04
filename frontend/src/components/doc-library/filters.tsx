@@ -102,12 +102,15 @@ export function FolderFilter({ expanded, onToggle }: SectionProps) {
 
 // ── 文件类型 ──────────────────────────────────────────────────
 
+/** 类型 key → 展示名。筛选小节摘要与浮层外的 chip 行共用这一份，避免两处各翻一遍。 */
+export function typeLabel(key: string): string {
+  return SOURCE_FILTERS.find(t => t.key === key)?.label || key
+}
+
 export function TypeFilter({ expanded, onToggle }: SectionProps) {
   const activeType = useStore(s => s.activeType)
   const setActiveType = useStore(s => s.setActiveType)
-  const summary = activeType
-    ? SOURCE_FILTERS.find(t => t.key === activeType)?.label || activeType
-    : null
+  const summary = activeType ? typeLabel(activeType) : null
 
   return (
     <FilterSection
@@ -134,6 +137,11 @@ const TRANSCRIBE_OPTIONS: { key: '' | 'pending' | 'done'; label: string }[] = [
   { key: 'done', label: '已转录' },
 ]
 
+/** 正文状态 key → 展示名（小节摘要与 chip 行共用）。 */
+export function transcribeLabel(key: string): string {
+  return TRANSCRIBE_OPTIONS.find(o => o.key === key)?.label || key
+}
+
 /**
  * 正文状态筛选 —— 主要服务「攒了一批只收纳的视频，想一次性把它们转录掉」这个动作：
  * 筛到「待转录」→ 全选 → 批量转录按钮就在批量条上。
@@ -158,8 +166,7 @@ export function TranscribeFilter({ expanded, onToggle }: SectionProps) {
   const countOf = (key: '' | 'pending' | 'done') =>
     key === '' ? docs.length : key === 'pending' ? pending : done
 
-  const summary = activeTranscribe === '' ? null
-    : activeTranscribe === 'pending' ? '待转录' : '已转录'
+  const summary = activeTranscribe === '' ? null : transcribeLabel(activeTranscribe)
 
   return (
     <FilterSection
@@ -292,6 +299,16 @@ function quickRanges(): QuickRange[] {
   ]
 }
 
+/**
+ * 日期筛选的展示文案（日期小节摘要与浮层外的 chip 行共用）。
+ * 命中快捷项时写「本周」这类短名，自定义区间写 `from ~ to`；两端都为空返回 null。
+ */
+export function dateRangeSummary(from: string | null, to: string | null): string | null {
+  if (from === null && to === null) return null
+  const cur = quickRanges().find(r => r.from === from && r.to === to)
+  return cur ? cur.label : `${from || '…'} ~ ${to || '…'}`
+}
+
 export function DateFilter({ expanded, onToggle }: SectionProps) {
   const dateFrom = useStore(s => s.dateFrom)
   const dateTo = useStore(s => s.dateTo)
@@ -303,9 +320,7 @@ export function DateFilter({ expanded, onToggle }: SectionProps) {
   const cur = ranges.find(r => r.from === dateFrom && r.to === dateTo)
   const active = dateFrom !== null || dateTo !== null
 
-  const summary = active
-    ? cur ? cur.label : `${dateFrom || '…'} ~ ${dateTo || '…'}`
-    : null
+  const summary = dateRangeSummary(dateFrom, dateTo)
 
   return (
     <FilterSection
@@ -339,4 +354,25 @@ export function DateFilter({ expanded, onToggle }: SectionProps) {
       </div>
     </FilterSection>
   )
+}
+
+/**
+ * 清除全部筛选 —— 逐个走 store 的 setter，**不**在这里 `set({...})` 一把梭。
+ *
+ * 每个 setter 内部已经把「清空选择」和筛选变更放在同一次 `set` 里（见 docsSlice）；
+ * 绕过它们直接 set 就绕过了清选那一半，恰好复活了「筛选变了、选择还留着」的时序窗口。
+ * 搜索框**不在清除范围内**：它在筛选之外，是独立的一行，用户点「清除全部筛选」
+ * 时不会预期自己的搜索词也没了。
+ *
+ * 2026-12-04 从 `FilterArea.tsx` 搬到这里：常驻筛选区删除后，浮层与浮层外的
+ * chip 行都要调它，而 `filters.tsx` 是两边的共同依赖。
+ */
+export function clearAllFilters() {
+  const s = useStore.getState()
+  s.setActiveFolderId(null)
+  s.setActiveType('')
+  s.setActiveTranscribe('')
+  s.setActiveTags([])
+  s.setTitleFilter('')
+  s.setDateRange(null, null)
 }

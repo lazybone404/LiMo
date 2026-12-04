@@ -150,13 +150,14 @@ describe('排列独立于筛选', () => {
     expect(rows(container)[0].textContent).toContain('文档 p1')
   })
 
-  it('排列旋钮（平铺/按文件夹/按类型/按时间）都在，切到平铺后分组头消失', () => {
+  it('排列下拉（平铺/按文件夹/按类型/按时间）都在，切到平铺后分组头消失', () => {
     useStore.setState({ docs: mixed(), folders: FOLDERS })
     const { container } = render(<DocLibrary />)
-    expect(container.querySelectorAll('[data-group-by]').length).toBe(4)
+    const sel = container.querySelector('[data-group-by-select]') as HTMLSelectElement
+    expect([...sel.options].map(o => o.value)).toEqual(['none', 'folder', 'type', 'date'])
     expect(container.querySelectorAll('[data-doc-group]').length).toBeGreaterThan(0)
 
-    fireEvent.click(container.querySelector('[data-group-by="none"]') as HTMLElement)
+    fireEvent.change(sel, { target: { value: 'none' } })
     expect(container.querySelectorAll('[data-doc-group]').length).toBe(0)
     expect(rows(container).length).toBe(2)
   })
@@ -164,7 +165,7 @@ describe('排列独立于筛选', () => {
   it('排列方式是持久化偏好：双向（写入 localStorage + 重挂载仍生效）', () => {
     useStore.setState({ docs: mixed(), folders: [] })
     const { container } = render(<DocLibrary />)
-    fireEvent.click(container.querySelector('[data-group-by="date"]') as HTMLElement)
+    fireEvent.change(container.querySelector('[data-group-by-select]') as HTMLElement, { target: { value: 'date' } })
     expect(readPrefs().groupBy).toBe('date')
 
     cleanup()
@@ -175,17 +176,23 @@ describe('排列独立于筛选', () => {
 })
 
 describe('密度（详细 / 简略）', () => {
-  it('简略模式：筛选区小节**不进 DOM**，只留一行入口', () => {
+  it('筛选小节只在浮层打开时进 DOM（两种密度一致，2026-12-04 收口）', () => {
     useStore.setState({ docs: [doc({ id: 'a' })], folders: [] })
     const { container } = render(<DocLibrary />)
-    expect(container.querySelectorAll('[data-filter-section]').length).toBeGreaterThan(0)
-
-    fireEvent.click(container.querySelector('[data-density="compact"]') as HTMLElement)
-    // ⚠️ 对照（有区分力）：把筛选区改成 `hidden`（省空间但 DOM 还在），
+    // 常驻筛选区已删除：不点开浮层时，两种密度都是 0 个小节在 DOM 里
+    // ⚠️ 对照（有区分力）：把浮层改成 `hidden`（省空间但 DOM 还在），
     // 数量仍 > 0，本断言红。
     expect(container.querySelectorAll('[data-filter-section]').length).toBe(0)
     expect(container.querySelector('[data-filter-popover-toggle]')).toBeTruthy()
-    // 搜索框在两种模式下都在（简略模式它与筛选图标同一行）
+    expect(container.querySelector('[data-search-input]')).toBeTruthy()
+
+    fireEvent.click(container.querySelector('[data-filter-popover-toggle]') as HTMLElement)
+    expect(container.querySelectorAll('[data-filter-section]').length).toBeGreaterThan(0)
+
+    // 切到简略：浮层状态由父级持有，仍然开着；关掉后小节全部离场
+    fireEvent.click(container.querySelector('[data-density="compact"]') as HTMLElement)
+    fireEvent.mouseDown(document.body)
+    expect(container.querySelectorAll('[data-filter-section]').length).toBe(0)
     expect(container.querySelector('[data-search-input]')).toBeTruthy()
   })
 
@@ -302,50 +309,43 @@ describe('密度（详细 / 简略）', () => {
   })
 })
 
-describe('筛选区 / 列表区之间的分隔条', () => {
-  it('拖动**立即**落盘，且重挂载后高度仍是该值（读写双向）', () => {
-    useStore.setState({ docs: [doc({ id: 'a' })], folders: [] })
+describe('分组折叠的全部展开 / 折叠（2026-12-04）', () => {
+  it('折叠全部 → 所有组的行离场；再点一次展开全部', () => {
+    useStore.setState({ docs: [doc({ id: 'a', folderId: 'f1' }), doc({ id: 'b' })], folders: FOLDERS })
     const { container } = render(<DocLibrary />)
-    const splitter = container.querySelector('[data-filter-splitter]') as HTMLElement
-    expect(splitter).toBeTruthy()
+    expect(rows(container).length).toBe(2)
 
-    fireEvent.mouseDown(splitter, { clientY: 100 })
-    fireEvent.mouseMove(document, { clientY: 160 })   // 监听挂在 document 上（鼠标必然移出细线）
-    fireEvent.mouseUp(document)
+    fireEvent.click(container.querySelector('[data-collapse-all]') as HTMLElement)
+    expect(rows(container).length).toBe(0)
 
-    // 前半：写完要**立刻**在 localStorage 里（只 setState 不落盘的实现会红）
-    expect(readPrefs().filterAreaHeight).toBe(236)     // 176 + delta 60
-
-    cleanup()
-    // 后半：重挂载后高度仍是 236（只落盘不读的实现会红）
-    const c2 = render(<DocLibrary />).container
-    const body = c2.querySelector('[data-filter-body]') as HTMLElement
-    expect(body.style.height).toBe('236px')
+    fireEvent.click(container.querySelector('[data-collapse-all]') as HTMLElement)
+    expect(rows(container).length).toBe(2)
   })
 
-  it('拖动被钳制在允许区间内（不能拖成负数）', () => {
-    useStore.setState({ docs: [doc({ id: 'a' })], folders: [] })
+  it('搜索/筛选生效时，有命中的收起组自动展开', async () => {
+    // 判据：收起组的子行不进 DOM，命中文档藏在折叠组里与「一篇都没搜到」无法区分
+    seedPrefs({ collapsedGroups: ['f:f1'] })
+    useStore.setState({
+      docs: [doc({ id: 'a', folderId: 'f1' }), doc({ id: 'b', folderId: 'f1' })],
+      folders: FOLDERS, titleFilter: '文档',
+    })
     const { container } = render(<DocLibrary />)
-    fireEvent.mouseDown(container.querySelector('[data-filter-splitter]') as HTMLElement, { clientY: 100 })
-    fireEvent.mouseMove(document, { clientY: -500 })
-    fireEvent.mouseUp(document)
-    expect(readPrefs().filterAreaHeight).toBe(0)
+    await waitFor(() => expect(rows(container).length).toBe(2))
   })
+})
 
-  it('筛选区收起时不渲染分隔条（没有配比可调）', () => {
-    useStore.setState({ docs: [doc({ id: 'a' })], folders: [] })
+describe('已激活筛选 chip（2026-12-04）', () => {
+  it('条件常驻可见、可单项清除；点 chip 打开浮层', () => {
+    useStore.setState({ docs: [doc({ id: 'a' })], folders: [], activeType: 'pdf' })
     const { container } = render(<DocLibrary />)
-    fireEvent.click(container.querySelector('[data-filter-area-toggle]') as HTMLElement)
-    expect(container.querySelector('[data-filter-splitter]')).toBeNull()
-    expect(container.querySelector('[data-filter-body]')).toBeNull()
-  })
+    const chip = container.querySelector('[data-active-filter="type"]') as HTMLElement
+    expect(chip.textContent).toContain('PDF')
 
-  it('双击分隔条复位到默认高度', () => {
-    seedPrefs({ filterAreaHeight: 400 })
-    useStore.setState({ docs: [doc({ id: 'a' })], folders: [] })
-    const { container } = render(<DocLibrary />)
-    fireEvent.doubleClick(container.querySelector('[data-filter-splitter]') as HTMLElement)
-    expect(readPrefs().filterAreaHeight).toBe(176)
+    fireEvent.click(chip.querySelector('button') as HTMLElement)
+    expect(container.querySelector('[data-filter-popover]')).toBeTruthy()
+
+    fireEvent.click(container.querySelector('[data-active-filter-clear="type"]') as HTMLElement)
+    expect(useStore.getState().activeType).toBe('')
   })
 })
 

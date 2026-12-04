@@ -5,7 +5,7 @@
  * - 查询/纯函数  → `useDocQuery`（filterDocs / sortDocs / buildResultSet / groupDocs）
  * - 行渲染       → `DocRow`（两种密度）
  * - 列表与分组   → `DocList` + `GroupHeader`
- * - 筛选区       → `FilterArea` / `filters.tsx` / `FilterPopover`
+ * - 筛选         → `filters.tsx` / `FilterPopover` / `ActiveFilterChips`
  * - 多选         → `useDocSelection`（状态在 store）
  * - 偏好         → `docLibraryPrefs`（localStorage）
  *
@@ -28,7 +28,7 @@ import { optimisticDoc } from '../../lib/docEntry'
 import { ContextMenu } from '../ui/ContextMenu'
 import {
   Pencil, Trash2, BookOpen, MessageSquare, RefreshCw, Tag, Clipboard, FolderInput, Layers,
-  AlertTriangle, ChevronRight, SquareCheck,
+  AlertTriangle, ChevronRight, SquareCheck, ChevronsUpDown,
 } from 'lucide-react'
 import {
   streamSynthesis, previewSynthesis, mergeSynthesis,
@@ -54,14 +54,13 @@ import {
   useDocQuery, countByFolder, collectTagFacets, groupDocs, type DocGroup, type SortKey,
 } from './useDocQuery'
 import {
-  loadDocLibraryPrefs, saveDocLibraryPrefs, DEFAULT_FILTER_AREA_HEIGHT,
-  FILTER_AREA_MAX, FILTER_AREA_MIN,
-  type Density, type DocLibraryPrefs, type SectionId,
+  loadDocLibraryPrefs, saveDocLibraryPrefs,
+  type Density, type DocLibraryPrefs,
 } from './docLibraryPrefs'
 import { useDocSelection } from './useDocSelection'
 import { DocList } from './DocList'
 import { ListToolbar } from './ListToolbar'
-import { FilterArea } from './FilterArea'
+import { ActiveFilterChips } from './ActiveFilterChips'
 import { FilterPopover } from './FilterPopover'
 import { SearchField } from './SearchField'
 import { SearchIndexBanner } from './SearchIndexBanner'
@@ -125,48 +124,6 @@ const SYNTH_PLAN_LABEL: Record<string, string> = {
 /** 内联编辑态：id + 草稿值。标题/标签两处同构 */
 interface EditState { id: string; value: string }
 
-/**
- * 筛选区 / 列表区之间的可拖拽分隔条。
- *
- * ⚠️ 用 **mouse 事件 + document 级监听**而不是 pointer capture：
- * 拖动时鼠标必然会移出这条 6px 高的细线，只挂在元素上的 `onMouseMove` 会在那一刻断掉。
- * ⚠️ 起止高度在 `mousedown` 时**快照**进闭包（`startRef`）：拖动过程中 store 会不断
- * 更新 `height`，若每帧都读最新值，delta 会被自己累积成平方级增长。
- */
-function FilterSplitter({ height, onResize }: { height: number; onResize: (h: number) => void }) {
-  const startRef = useRef<{ y: number; h: number } | null>(null)
-
-  const onMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault()          // 不 preventDefault 的话拖动会顺带选中页面文本
-    startRef.current = { y: e.clientY, h: height }
-    const move = (ev: MouseEvent) => {
-      const s = startRef.current
-      if (s) onResize(s.h + (ev.clientY - s.y))
-    }
-    const up = () => {
-      startRef.current = null
-      document.removeEventListener('mousemove', move)
-      document.removeEventListener('mouseup', up)
-    }
-    document.addEventListener('mousemove', move)
-    document.addEventListener('mouseup', up)
-  }
-
-  return (
-    <div
-      data-filter-splitter
-      role="separator"
-      aria-orientation="horizontal"
-      onMouseDown={onMouseDown}
-      onDoubleClick={() => onResize(DEFAULT_FILTER_AREA_HEIGHT)}
-      title="拖动调整筛选区高度（双击复位）"
-      className="group/splitter shrink-0 h-2 cursor-row-resize flex items-center justify-center hover:bg-accent/5"
-    >
-      <span className="w-8 h-0.5 rounded-full bg-border-default group-hover/splitter:bg-accent/40" />
-    </div>
-  )
-}
-
 export function DocLibrary() {
   const docs = useStore(s => s.docs)
   // 订阅整个 capabilities 对象（而非 `s.capabilities?.dimensionPresets` 再 `?? []`）：
@@ -196,6 +153,8 @@ export function DocLibrary() {
   const setFolderBusy = useStore(s => s.setFolderBusy)
 
   const [prefs, setPrefs] = useState(loadDocLibraryPrefs)
+  /** 筛选浮层开合 —— 提到这里，浮层外的已激活条件 chip 也能把它打开 */
+  const [filterOpen, setFilterOpen] = useState(false)
   const { sort, density, groupBy, collapsedGroups } = prefs
 
   /**
@@ -207,19 +166,6 @@ export function DocLibrary() {
     setPrefs(p => ({ ...p, ...patch }))
     saveDocLibraryPrefs(patch)
   }, [])
-
-  const toggleFilterArea = useCallback(() => {
-    patchPrefs({ filterCollapsed: !prefs.filterCollapsed })
-  }, [prefs.filterCollapsed, patchPrefs])
-
-  const toggleSection = useCallback((id: SectionId) => {
-    const cur = prefs.expandedSections
-    patchPrefs({ expandedSections: cur.includes(id) ? cur.filter(s => s !== id) : [...cur, id] })
-  }, [prefs.expandedSections, patchPrefs])
-
-  const setFilterHeight = useCallback((h: number) => {
-    patchPrefs({ filterAreaHeight: Math.min(FILTER_AREA_MAX, Math.max(FILTER_AREA_MIN, h)) })
-  }, [patchPrefs])
 
   const setSort = useCallback((key: SortKey) => patchPrefs({ sort: key }), [patchPrefs])
 
@@ -429,6 +375,54 @@ export function DocLibrary() {
     () => (arrangeBy === 'none' ? null : groupDocs(visible, arrangeBy, folders, undefined, tree)),
     [arrangeBy, visible, folders, tree],
   )
+
+  /**
+   * 搜索/筛选生效时，把**有命中的分组**从「收起」集合里移除。
+   *
+   * 判据是「命中的行能不能被看见」：收起组的子行不进 DOM，命中文档藏在折叠组里
+   * 与「一篇都没搜到」在界面上完全一样。只展开一次（命中分组变化时）——
+   * 用户随后自己折叠某个组，仍按他的意愿保持折叠。
+   *
+   * ⚠️ 不在这里反向恢复：清空搜索后把组重新收起，会让「我刚搜到的那篇」突然
+   * 消失；折叠状态本来就是持久化偏好，让它保持展开是更少意外的方向。
+   */
+  const filterActive = Boolean(
+    searchQuery.trim() || titleFilter.trim() || activeType || activeTags.length
+    || activeTranscribe || activeFolderId !== null || dateFrom !== null || dateTo !== null,
+  )
+  const hitKeySig = useMemo(
+    () => (filterActive && grouped
+      ? grouped.filter(g => g.docs.length > 0).map(g => g.key).join('|')
+      : ''),
+    [filterActive, grouped],
+  )
+  // 读最新 prefs 但不进依赖：进依赖会让「写入收起集合」触发本 effect 再跑一轮
+  const prefsRef = useRef(prefs)
+  prefsRef.current = prefs
+  useEffect(() => {
+    if (!hitKeySig) return
+    const want = new Set(hitKeySig.split('|'))
+    const cur = prefsRef.current.collapsedGroups
+    const next = cur.filter(k => !want.has(k))
+    if (next.length !== cur.length) patchPrefs({ collapsedGroups: next })
+  }, [hitKeySig, patchPrefs])
+
+  /** 当前有文档的分组 key —— 「折叠全部 / 展开全部」的作用范围 */
+  const groupKeysWithDocs = useMemo(
+    () => (grouped ? grouped.filter(g => g.docs.length > 0).map(g => g.key) : []),
+    [grouped],
+  )
+  const allCollapsed = groupKeysWithDocs.length > 0
+    && groupKeysWithDocs.every(k => collapsedGroups.includes(k))
+  const toggleCollapseAll = useCallback(() => {
+    const keys = groupKeysWithDocs
+    if (!keys.length) return
+    const cur = prefsRef.current.collapsedGroups
+    const next = allCollapsed
+      ? cur.filter(k => !keys.includes(k))
+      : [...cur, ...keys.filter(k => !cur.includes(k))]
+    if (next.length !== cur.length) patchPrefs({ collapsedGroups: next })
+  }, [allCollapsed, groupKeysWithDocs, patchPrefs])
 
   /**
    * 分组头徽标数字 —— 两种维度**语义不同且都有意如此**：
@@ -1673,6 +1667,28 @@ export function DocLibrary() {
     renderRow, scrollRef, sentinelRef, onListKeyDown,
   }
 
+  /**
+   * 搜索 + 筛选入口 —— 两种密度**同一行**。
+   * 2026-12-04 起详细模式不再有独立的常驻筛选区；「折叠全部」只在有分组时出现，
+   * 作用范围是有文档的组（空组折叠与否看不出来，没有意义）。
+   */
+  const searchRow = (
+    <div className="px-3 pt-2 shrink-0 flex items-stretch gap-1.5">
+      <div className="flex-1 min-w-0"><SearchField searching={searching} /></div>
+      <FilterPopover open={filterOpen} onOpenChange={setFilterOpen} />
+      {groupKeysWithDocs.length > 0 && (
+        <button
+          data-collapse-all
+          onClick={toggleCollapseAll}
+          title={allCollapsed ? '展开全部' : '折叠全部'}
+          className="shrink-0 w-7 rounded-lg bg-surface text-muted hover:bg-surface-hover flex items-center justify-center"
+        >
+          <ChevronsUpDown size={13} />
+        </button>
+      )}
+    </div>
+  )
+
   return (
     /**
      * ⚠️ **本面板内的任何浮层都必须 `createPortal(..., document.body)`**。
@@ -1772,40 +1788,30 @@ export function DocLibrary() {
         />
       )}
 
+      {/* ⚠️ 两条分支里的 `DocList` 必须带 `key={density}`：它们在同一位置、同一种类型，
+          React 会复用实例与 DOM（含分批哨兵）。而 `DocList` 的 observer effect 依赖
+          「元素是谁」，复用后切密度不会重新 observe —— 症状是简略/详细切一次后
+          列表永远停在第一屏。旧实现靠两条分支的子节点数不同“碰巧”重挂载，
+          现在两侧结构对齐了，只能显式给 key（见 docListPaging.test.tsx）。 */}
       {density === 'compact' ? (
         /* 简略模式：搜索 + 筛选入口收成一行，列表是**固定按文件夹分组的 IDE 文件树**
            （见 `grouped`：不管「排列方式」偏好是什么，简略一律按文件夹）。
-           排列旋钮与分隔条**不渲染**——排列已被固定、筛选收进了浮层，
-           在「一屏看更多」的模式里这两样既没空间也没意义。 */
+           排列旋钮**不渲染**——排列已被固定，在「一屏看更多」的模式里它没意义。 */
         <>
-          <div className="px-3 pt-2 shrink-0 flex items-stretch gap-1.5">
-            <div className="flex-1 min-w-0"><SearchField searching={searching} /></div>
-            <FilterPopover />
-          </div>
+          {searchRow}
+          <ActiveFilterChips onOpen={() => setFilterOpen(true)} />
           <div className="h-2 shrink-0" />
-          <DocList {...listProps} groups={grouped} rendered={rendered} limit={limit} />
+          <DocList key={density} {...listProps} groups={grouped} rendered={rendered} limit={limit} />
         </>
       ) : (
         <>
-          <div className="px-3 pt-2 shrink-0"><SearchField searching={searching} /></div>
-          <div className="pt-2 shrink-0">
-            <FilterArea
-              collapsed={prefs.filterCollapsed}
-              height={prefs.filterAreaHeight}
-              expandedSections={prefs.expandedSections}
-              onToggleArea={toggleFilterArea}
-              onToggleSection={toggleSection}
-            />
-          </div>
-          {/* 分隔条只在筛选区展开时才有意义（收起后没有配比可调） */}
-          {!prefs.filterCollapsed && (
-            <FilterSplitter height={prefs.filterAreaHeight} onResize={setFilterHeight} />
-          )}
+          {searchRow}
+          <ActiveFilterChips onOpen={() => setFilterOpen(true)} />
           <div className="pt-1 shrink-0">
             <ListToolbar groupBy={groupBy} sort={sort} onGroupBy={setGroupBy} onSort={setSort}
-              showRelevance={rankOf.size > 0} />
+              showRelevance={rankOf.size > 0} total={visible.length} shown={rendered.length} />
           </div>
-          <DocList {...listProps} groups={grouped} rendered={rendered} limit={limit} />
+          <DocList key={density} {...listProps} groups={grouped} rendered={rendered} limit={limit} />
         </>
       )}
 
