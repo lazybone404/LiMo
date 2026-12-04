@@ -107,6 +107,20 @@ describe('SourceListDialog', () => {
     expect(opts).toEqual({ folder: 'UP 名', tags: ['UP 名'], moveExisting: false })
   })
 
+  it('在输入框里拖选、松开落在遮罩上不会关闭对话框', () => {
+    const onClose = vi.fn()
+    render(<SourceListDialog open onClose={onClose} onImport={vi.fn()} />)
+    const input = document.querySelector('[data-source-input]') as HTMLElement
+    const overlay = document.querySelector('[data-source-list-dialog]')!.parentElement as HTMLElement
+
+    fireEvent.mouseDown(input)          // 拖选从输入框开始
+    fireEvent.click(overlay)            // mouseup 在遮罩上 → click 派发到遮罩
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.mouseDown(overlay)        // 直接按在遮罩上才算关闭
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('列表页可以返回来源选择（不关闭对话框）', async () => {
     await openList()
     fireEvent.click(document.querySelector('[data-back-to-pick]') as HTMLElement)

@@ -10,6 +10,7 @@
  * 要中断请点「取消」，那条路径会把剩余项标成「已取消」并保留结果。
  */
 import { useEffect } from 'react'
+import { overlayCloseProps } from '../ui/overlayClose'
 import { createPortal } from 'react-dom'
 import {
   Check, CircleDashed, Copy, FileText, FileType, Film, Image as ImageIcon,
@@ -98,7 +99,7 @@ export function BatchImportDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-300 flex items-center justify-center bg-black/20 backdrop-blur-sm"
-      onClick={running ? undefined : onClose}>
+      {...overlayCloseProps(onClose, !running)}>
       <div
         data-batch-import-dialog
         data-batch-phase={phase}

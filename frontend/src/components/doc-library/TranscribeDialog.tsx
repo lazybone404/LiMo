@@ -13,6 +13,7 @@
  * 与取消的区别要写在按钮上：取消会中断当前请求并把剩余项标成「已取消」。
  */
 import { useEffect } from 'react'
+import { overlayCloseProps } from '../ui/overlayClose'
 import { createPortal } from 'react-dom'
 import {
   Check, CircleDashed, Loader2, MinusCircle, XCircle,
@@ -66,7 +67,7 @@ export function TranscribeDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-300 flex items-center justify-center bg-black/20 backdrop-blur-sm"
-      onClick={running ? undefined : onClose}>
+      {...overlayCloseProps(onClose, !running)}>
       <div
         data-transcribe-dialog
         data-transcribe-phase={phase}

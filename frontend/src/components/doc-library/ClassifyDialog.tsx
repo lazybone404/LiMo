@@ -39,6 +39,7 @@
  * 「切原料模式重拉预览」是同一条规则。
  */
 import { useEffect, useMemo, useState } from 'react'
+import { overlayCloseProps } from '../ui/overlayClose'
 import { createPortal } from 'react-dom'
 import { FolderPlus, FolderTree, FolderX, Loader2, Sparkles } from 'lucide-react'
 import { buildFolderTree } from './folderTree'
@@ -334,7 +335,7 @@ export function ClassifyDialog({
   return createPortal(
     <div data-classify-dialog data-classify-phase={phase}
       className="fixed inset-0 z-300 flex items-center justify-center bg-black/20 backdrop-blur-sm"
-      onClick={busy ? undefined : onClose}>
+      {...overlayCloseProps(onClose, !busy)}>
       <div className="bg-elevated rounded-2xl shadow-2xl border border-border-light w-[640px] max-w-[92vw] max-h-[86vh] flex flex-col animate-[fadeIn_0.15s_ease-out]"
         onClick={e => e.stopPropagation()}>
 

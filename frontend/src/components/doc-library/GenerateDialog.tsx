@@ -19,6 +19,7 @@
  * 生成占位上都看得到，因为它们读的是同一份 `processingTasks`。
  */
 import { useEffect } from 'react'
+import { overlayCloseProps } from '../ui/overlayClose'
 import { createPortal } from 'react-dom'
 import {
   Check, CircleDashed, Loader2, MinusCircle, XCircle,
@@ -73,7 +74,7 @@ export function GenerateDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-300 flex items-center justify-center bg-black/20 backdrop-blur-sm"
-      onClick={running ? undefined : onClose}>
+      {...overlayCloseProps(onClose, !running)}>
       <div
         data-generate-dialog
         data-generate-phase={phase}

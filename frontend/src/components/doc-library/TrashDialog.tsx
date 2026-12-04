@@ -13,6 +13,7 @@
  * 合理预期是「磁盘腾出来了」，而它不是 —— 不说清楚，quietly 说谎。
  */
 import { useCallback, useEffect, useState } from 'react'
+import { overlayCloseProps } from '../ui/overlayClose'
 import { createPortal } from 'react-dom'
 import { Trash2, RotateCcw, AlertTriangle, Loader2 } from 'lucide-react'
 import { emptyTrash, getErrorMessage, listTrash, purgeTrash, restoreTrash, type TrashItem } from '../../api/client'
@@ -100,7 +101,7 @@ export function TrashDialog({ onClose, onRestored }: TrashDialogProps) {
 
   return createPortal(
     <div className="fixed inset-0 z-300 flex items-center justify-center bg-black/20 backdrop-blur-sm"
-      onClick={onClose}>
+      {...overlayCloseProps(onClose)}>
       <div
         data-trash-dialog
         className="relative bg-elevated rounded-2xl shadow-2xl border border-border-light w-[460px] max-w-[92vw] max-h-[80vh] flex flex-col mx-4 animate-[fadeIn_0.15s_ease-out]"

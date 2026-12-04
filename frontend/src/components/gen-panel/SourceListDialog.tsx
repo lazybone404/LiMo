@@ -9,6 +9,7 @@
  * 否则用户会导入一批自己已经看不见的条目。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { overlayCloseProps } from '../ui/overlayClose'
 import { createPortal } from 'react-dom'
 import { Check, Loader2, RefreshCw, Trash2, X } from 'lucide-react'
 import { useStore } from '../../store'
@@ -235,7 +236,7 @@ export function SourceListDialog({ open, onClose, onImport }: SourceListDialogPr
 
   return createPortal(
     <div className="fixed inset-0 z-300 flex items-center justify-center bg-black/20 backdrop-blur-sm"
-      onClick={onClose}>
+      {...overlayCloseProps(onClose)}>
       <div data-source-list-dialog
         className="relative bg-elevated rounded-2xl shadow-2xl border border-border-light w-[760px] max-w-[94vw] max-h-[86vh] flex flex-col mx-4"
         onClick={e => e.stopPropagation()}>
