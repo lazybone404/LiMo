@@ -79,6 +79,7 @@ beforeEach(() => {
     selectedIds: new Set(), listLimit: 60, docsLoading: false,
     searchQuery: '', activeType: '', activeTags: [], activeFolderId: null,
     titleFilter: '', dateFrom: null, dateTo: null, activeTranscribe: '',
+    activeProduct: '',
   })
 })
 
@@ -286,6 +287,24 @@ describe('正文状态筛选', () => {
   })
 })
 
+describe('生成产物筛选', () => {
+  it('已生成笔记 / 未生成；modes 缺键算未生成', () => {
+    useStore.setState({
+      docs: [doc({ id: 'a', modes: ['notes'] }), doc({ id: 'b', modes: [] })],
+    })
+    const { container } = render(<DocLibrary />)
+    openFilters(container)
+
+    fireEvent.click(document.querySelector('[data-filter-section="product"] [data-chip="notes"]') as HTMLElement)
+    expect(rows(container).length).toBe(1)
+    expect(rows(container)[0].textContent).toContain('文档 a')
+
+    fireEvent.click(document.querySelector('[data-filter-section="product"] [data-chip="none"]') as HTMLElement)
+    expect(rows(container).length).toBe(1)
+    expect(rows(container)[0].textContent).toContain('文档 b')
+  })
+})
+
 describe('清除全部', () => {
   it('一次清掉六个维度，但**保留**搜索词（搜索框不在筛选区里）', () => {
     useStore.setState({
@@ -303,6 +322,7 @@ describe('清除全部', () => {
     const s = useStore.getState()
     expect([s.activeFolderId, s.activeType, s.activeTranscribe, s.titleFilter, s.dateFrom, s.dateTo])
       .toEqual([null, '', '', '', null, null])
+    expect(s.activeProduct).toBe('')
     expect(s.activeTags).toEqual([])
     // ⚠️ 对照（有区分力）：`clearAllFilters` 里直接 `setState({...})` 一把梭（绕过各 setter）——
     // 五个筛选确实都清空了、界面看起来完全正确，但**同时绕过了各 setter 内联的「清空选择」**，

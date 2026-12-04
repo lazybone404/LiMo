@@ -44,10 +44,12 @@ export interface TranscribeDialogProps {
   onClose: () => void
   /** 收起对话框、队列继续跑。只在 running 阶段渲染。 */
   onBackground: () => void
+  /** 这批里已有正文、属于「重新转录」的篇数（确认页据此提示会覆盖） */
+  redoCount?: number
 }
 
 export function TranscribeDialog({
-  items, phase, onConfirm, onCancel, onClose, onBackground,
+  items, phase, onConfirm, onCancel, onClose, onBackground, redoCount = 0,
 }: TranscribeDialogProps) {
   const running = phase === 'running'
 
@@ -83,6 +85,11 @@ export function TranscribeDialog({
           <p className="px-5 pt-2.5 text-[11px] text-disabled shrink-0">
             逐篇提取正文。视频要下载音频并进行语音识别，一篇可能几十秒到几分钟；
             期间可以关掉这个对话框让它在后台继续。
+          </p>
+        )}
+        {phase === 'confirm' && redoCount > 0 && (
+          <p className="px-5 pt-1.5 text-[11px] text-warning shrink-0">
+            其中 {redoCount} 篇已有正文，重新转录会覆盖现有转录（已生成的笔记不受影响）。
           </p>
         )}
 

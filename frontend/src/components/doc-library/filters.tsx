@@ -189,6 +189,59 @@ export function TranscribeFilter({ expanded, onToggle }: SectionProps) {
   )
 }
 
+// ── 生成产物（未生成 / 已生成笔记）──────────────────────────────
+
+/** 三档固定取值 —— `''` = 不限。顺序即渲染顺序。 */
+const PRODUCT_OPTIONS: { key: '' | 'none' | 'notes'; label: string }[] = [
+  { key: '', label: '全部' },
+  { key: 'none', label: '未生成笔记' },
+  { key: 'notes', label: '已生成笔记' },
+]
+
+/** 产物 key → 展示名（摘要与 chip 行共用）。 */
+export function productLabel(key: string): string {
+  return PRODUCT_OPTIONS.find(o => o.key === key)?.label || key
+}
+
+/**
+ * 生成产物筛选 —— 主要服务「筛出还没生成笔记的，再全选批量生成」。
+ *
+ * 判据是 `d.modes.includes('notes')`。`modes === undefined`（旧后端 / 测试 mock /
+ * 乐观插入的新文档）按「没有笔记」处理：用户点「未生成笔记」时预期看到它们，
+ * 而不是被静默排除。
+ */
+export function ProductFilter({ expanded, onToggle }: SectionProps) {
+  const docs = useStore(s => s.docs)
+  const activeProduct = useStore(s => s.activeProduct)
+  const setActiveProduct = useStore(s => s.setActiveProduct)
+
+  const withNotes = useMemo(
+    () => docs.filter(d => (d.modes || []).includes('notes')).length,
+    [docs],
+  )
+  const countOf = (key: '' | 'none' | 'notes') =>
+    key === '' ? docs.length : key === 'notes' ? withNotes : docs.length - withNotes
+  const summary = activeProduct ? productLabel(activeProduct) : null
+
+  return (
+    <FilterSection
+      id="product" label="生成产物" summary={summary} expanded={expanded} onToggle={onToggle}
+      onClear={activeProduct ? () => setActiveProduct('') : undefined}
+    >
+      {PRODUCT_OPTIONS.map(o => (
+        <Chip
+          key={o.key}
+          value={o.key || '__all__'}
+          on={activeProduct === o.key}
+          onClick={() => setActiveProduct(o.key)}
+        >
+          {o.label} <span className="text-[10px] opacity-60">{countOf(o.key)}</span>
+        </Chip>
+      ))}
+    </FilterSection>
+  )
+}
+
 // ── 标签（用户自定义，多选 AND）─────────────────────────────────
 
 /** 超过这个数才给过滤输入框——不到 20 个标签时，输入框比标签本身还占地方 */
@@ -372,6 +425,7 @@ export function clearAllFilters() {
   s.setActiveFolderId(null)
   s.setActiveType('')
   s.setActiveTranscribe('')
+  s.setActiveProduct('')
   s.setActiveTags([])
   s.setTitleFilter('')
   s.setDateRange(null, null)

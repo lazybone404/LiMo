@@ -94,6 +94,8 @@ export interface DocsSlice {
   dateTo: string | null
   /** 正文状态：`''` = 不限；`'pending'` = 只收纳了；`'done'` = 已有正文 */
   activeTranscribe: '' | 'pending' | 'done'
+  /** 生成产物：`''` = 不限；`'none'` = 还没有笔记；`'notes'` = 已有笔记 */
+  activeProduct: '' | 'none' | 'notes'
 
   // ── 多选（常态，无模式开关）──
   selectedIds: Set<string>
@@ -155,12 +157,13 @@ export interface DocsSlice {
   setTitleFilter: (v: string) => void
   setDateRange: (from: string | null, to: string | null) => void
   setActiveTranscribe: (v: '' | 'pending' | 'done') => void
+  setActiveProduct: (v: '' | 'none' | 'notes') => void
 }
 
 export const createDocsSlice: StateCreator<Store, [], [], DocsSlice> = (set, get) => ({
   docs: [], folders: [], currentDocId: null,
   searchQuery: '', activeType: '', activeTags: [], activeFolderId: null,
-  titleFilter: '', dateFrom: null, dateTo: null, activeTranscribe: '',
+  titleFilter: '', dateFrom: null, dateTo: null, activeTranscribe: '', activeProduct: '',
 
   selectedIds: new Set(),
   setSelectedIds: (ids) => set({ selectedIds: ids }),
@@ -360,4 +363,5 @@ export const createDocsSlice: StateCreator<Store, [], [], DocsSlice> = (set, get
   // 且中间那一帧的范围是「新起点 + 旧终点」——一个用户从没选过的区间。
   setDateRange: (from, to) => set({ ...noSelection(), dateFrom: from, dateTo: to }),
   setActiveTranscribe: (v) => set({ ...noSelection(), activeTranscribe: v }),
+  setActiveProduct: (v) => set({ ...noSelection(), activeProduct: v }),
 })

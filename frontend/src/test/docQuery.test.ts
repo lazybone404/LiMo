@@ -24,7 +24,7 @@ function doc(over: Partial<DocEntry>): DocEntry {
 
 /** ⚠️ 筛选条件**不含关键词**（`query`）——这是本层的核心不变量，见 DocFilter 的注释 */
 const F = (over: Partial<DocFilter> = {}): DocFilter =>
-  ({ title: '', type: '', transcribe: '', tags: [], folderId: null, dateFrom: null, dateTo: null, ...over })
+  ({ title: '', type: '', transcribe: '', product: '', tags: [], folderId: null, dateFrom: null, dateTo: null, ...over })
 
 /** ⚠️ `snippet` 是**必需字段**（`SearchHit`）；传空串表示「这一条没有摘要」，
  *  正好也覆盖了 `buildResultSet` 里 `if (h.snippet)` 那条空值判据 */
@@ -108,6 +108,16 @@ describe('filterDocs', () => {
       .toEqual(['legacy', 'stored', 'ready'])
   })
 })
+
+  it('产物筛选：notes 只留已有笔记；none 反过来，modes 缺键算未生成', () => {
+    const list = [
+      doc({ id: 'has', modes: ['notes'] }),
+      doc({ id: 'empty', modes: [] }),
+      doc({ id: 'unknown' }),
+    ]
+    expect(filterDocs(list, F({ product: 'notes' })).map(d => d.id)).toEqual(['has'])
+    expect(filterDocs(list, F({ product: 'none' })).map(d => d.id)).toEqual(['empty', 'unknown'])
+  })
 
 describe('matchesQuery（关键词内存匹配，FTS 未回时撑着即时反馈）', () => {
   const d = doc({ id: 'a', title: '论文A', sourceType: 'pdf', language: 'zh', tags: ['重点'] })

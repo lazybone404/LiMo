@@ -184,6 +184,32 @@ describe('DocLibrary — 移动的部分失败', () => {
     expect(byId('d1').folderId).toBe('f2')
   })
 
+  it('移动成功后的「撤销」把文档放回原文件夹', async () => {
+    batchMock.mockResolvedValue({ status: 'ok', affected: 2, failed: [] })
+    useStore.setState({
+      docs: twoInFolder(), currentDocId: null, activeFolderId: null,
+      folders: [{ id: 'f2', name: '目标夹', createdAt: '2026-01-01T00:00:00', count: 0 }],
+      toasts: [],
+    })
+    const { container } = render(<DocLibrary />)
+    fireEvent.click(container.querySelectorAll('[data-doc-row]')[0] as HTMLElement, { ctrlKey: true })
+    fireEvent.click(screen.getByTitle(/全选当前筛选结果/))
+    fireEvent.click(screen.getByTitle('移动到文件夹'))
+    fireEvent.click(document.querySelector('[data-move-target="f2"]') as HTMLElement)
+
+    const toast = await vi.waitFor(() => {
+      const t = useStore.getState().toasts.find(x => x.actionLabel === '撤销')
+      expect(t).toBeTruthy()
+      return t!
+    })
+    batchMock.mockClear()
+    toast.onAction!()
+    await vi.waitFor(() => {
+      expect(useStore.getState().docs.find(d => d.id === 'd0')?.folderId).toBe('f1')
+    })
+    expect(batchMock).toHaveBeenCalledWith({ action: 'move', ids: ['d0', 'd1'], folderId: 'f1' })
+  })
+
   it('移动成功后给出反馈（此前成功路径完全静默）', async () => {
     batchMock.mockResolvedValue({ status: 'ok', affected: 2, failed: [] })
     useStore.setState({

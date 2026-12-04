@@ -24,7 +24,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { useStore } from '../../store'
-import { DateFilter, FolderFilter, TagFilter, TitleFilter, TranscribeFilter, TypeFilter, clearAllFilters } from './filters'
+import { DateFilter, FolderFilter, ProductFilter, TagFilter, TitleFilter, TranscribeFilter, TypeFilter, clearAllFilters } from './filters'
 import { SECTION_IDS, type SectionId } from './docLibraryPrefs'
 
 export interface FilterPopoverProps {
@@ -103,6 +103,7 @@ export function FilterPopover({ open, onOpenChange }: FilterPopoverProps) {
     (s.activeFolderId !== null ? 1 : 0) +
     (s.activeType ? 1 : 0) +
     (s.activeTranscribe ? 1 : 0) +
+    (s.activeProduct ? 1 : 0) +
     (s.activeTags.length ? 1 : 0) +
     (s.titleFilter.trim() ? 1 : 0) +
     (s.dateFrom !== null || s.dateTo !== null ? 1 : 0),
@@ -160,6 +161,7 @@ export function FilterPopover({ open, onOpenChange }: FilterPopoverProps) {
           <FolderFilter expanded={isOpen('folder')} onToggle={toggleSection} />
           <TypeFilter expanded={isOpen('type')} onToggle={toggleSection} />
           <TranscribeFilter expanded={isOpen('transcribe')} onToggle={toggleSection} />
+          <ProductFilter expanded={isOpen('product')} onToggle={toggleSection} />
           <TagFilter expanded={isOpen('tag')} onToggle={toggleSection} />
           <TitleFilter expanded={isOpen('title')} onToggle={toggleSection} />
           <DateFilter expanded={isOpen('date')} onToggle={toggleSection} />

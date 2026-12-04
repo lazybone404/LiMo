@@ -146,6 +146,7 @@ export function DocLibrary() {
   const dateFrom = useStore(s => s.dateFrom)
   const dateTo = useStore(s => s.dateTo)
   const activeTranscribe = useStore(s => s.activeTranscribe)
+  const activeProduct = useStore(s => s.activeProduct)
   const addToast = useStore(s => s.addToast)
   const docsLoading = useStore(s => s.docsLoading)
   const purgeDocArtifacts = useStore(s => s.purgeDocArtifacts)
@@ -341,7 +342,7 @@ export function DocLibrary() {
   // 建好的那一份就住在这里（它本来就有），转手给它们即可。
   const { visible, matchedIds, snippetById, rankOf, searching, hitsTruncated, searchError, semanticNote } = useDocQuery({
     docs, query: searchQuery, title: titleFilter, type: activeType, tags: activeTags,
-    folderId: activeFolderId, dateFrom, dateTo, transcribe: activeTranscribe, sort, folders, tree,
+    folderId: activeFolderId, dateFrom, dateTo, transcribe: activeTranscribe, product: activeProduct, sort, folders, tree,
   })
 
   /**
@@ -388,7 +389,8 @@ export function DocLibrary() {
    */
   const filterActive = Boolean(
     searchQuery.trim() || titleFilter.trim() || activeType || activeTags.length
-    || activeTranscribe || activeFolderId !== null || dateFrom !== null || dateTo !== null,
+    || activeTranscribe || activeProduct || activeFolderId !== null
+    || dateFrom !== null || dateTo !== null,
   )
   const hitKeySig = useMemo(
     () => (filterActive && grouped
@@ -500,6 +502,29 @@ export function DocLibrary() {
   )
 
   /**
+   * 选中项里**可以转录**的文档：待转录的 + 已有正文但能重新转录的。
+   *
+   * 后者要求有原始来源（URL 或上传文件）—— 合成文档、纯文本导入没有可重取的来源，
+   * 后端会报 `RETX_NO_SOURCE`，放进清单只会制造一行必失败的任务。
+   */
+  const transcribableSelected = useMemo(
+    () => docs.filter(d => selectedIds.has(d.id) && (
+      d.transcribeState === 'pending' || Boolean(d.sourceUrl) || Boolean(d.sourceFileName)
+    )),
+    [docs, selectedIds],
+  )
+  const redoSelected = useMemo(
+    () => transcribableSelected.filter(d => d.transcribeState !== 'pending'),
+    [transcribableSelected],
+  )
+  /** 对话框确认页的「会覆盖」提示：按本批 items 反查，选中集变化后不会错位 */
+  const transcribeRedoCount = useMemo(() => {
+    if (!batchTranscribe.items) return 0
+    const ids = new Set(batchTranscribe.items.map(it => it.id))
+    return docs.filter(d => ids.has(d.id) && d.transcribeState !== 'pending').length
+  }, [batchTranscribe.items, docs])
+
+  /**
    * 选中项里能参与批量生成的文档。两类被排除，理由不同：
    *
    * - **待转录**：`rawText` 还是占位文本，拿它生成会得到一篇看起来完全正常、内容却是
@@ -540,7 +565,7 @@ export function DocLibrary() {
   // 筛选/排序/排列变化时重置——否则用户在新条件下看到的是「上次的加载深度」，像随机截断
   useEffect(() => {
     setLimit(PAGE_SIZE)
-  }, [searchQuery, activeType, activeTranscribe, activeTags, activeFolderId, titleFilter, dateFrom, dateTo, sort, groupBy, setLimit])
+  }, [searchQuery, activeType, activeTranscribe, activeProduct, activeTags, activeFolderId, titleFilter, dateFrom, dateTo, sort, groupBy, setLimit])
   const rendered = visible.slice(0, limit)
   const hasMore = limit < visible.length
   /**
@@ -752,9 +777,12 @@ export function DocLibrary() {
 
   // ── 移动（拖拽 / 批量条 / 右键菜单共用同一条路径）──
 
-  const moveDocs = useCallback(async (ids: string[], folderId: string) => {
+  const moveDocs = useCallback(async (
+    ids: string[], folderId: string, opts?: { undo?: boolean },
+  ) => {
     if (!ids.length) return
     const prev = useStore.getState().docs
+    const beforeFolder = new Map(prev.map(d => [d.id, d.folderId ?? '']))
     setDocs(prev.map(d => ids.includes(d.id) ? { ...d, folderId } : d))
     try {
       const r = await batchTranscripts({ action: 'move', ids, folderId })
@@ -768,7 +796,26 @@ export function DocLibrary() {
           failedIds.has(d.id) ? { ...d, folderId: before.get(d.id) ?? '' } : d))
         addToast(`已移动 ${r.affected} 个，${failed.length} 个失败`, 'error')
       } else {
-        addToast(`已移动 ${r.affected} 个到「${folderLabel(folderId)}」`)
+        const undoMove = async () => {
+          // 按原文件夹分组，一组一次 batch move；最后用快照回填本地状态
+          const groups = new Map<string, string[]>()
+          beforeFolder.forEach((fid, id) => {
+            if (!ids.includes(id)) return
+            groups.set(fid, [...(groups.get(fid) || []), id])
+          })
+          try {
+            for (const [fid, groupIds] of groups) {
+              await batchTranscripts({ action: 'move', ids: groupIds, folderId: fid })
+            }
+            setDocs(useStore.getState().docs.map(d =>
+              beforeFolder.has(d.id) ? { ...d, folderId: beforeFolder.get(d.id) } : d))
+            refreshFolders()
+          } catch (err) {
+            addToast(`撤销失败：${getErrorMessage(err)}`, 'error')
+          }
+        }
+        addToast(`已移动 ${r.affected} 个到「${folderLabel(folderId)}」`, 'success',
+          opts?.undo ? { actionLabel: '撤销', duration: 6000, onAction: () => { void undoMove() } } : undefined)
       }
       // 数量口径对不上 = 服务端行为与预期不符，本地乐观更新已不可信，拉真值
       if (r.affected + failed.length !== ids.length) refreshDocs()
@@ -894,6 +941,11 @@ export function DocLibrary() {
   const handleBatchTag = useCallback((tags: string[], mode: 'add' | 'replace') =>
     runBatch(async () => {
       const ids = [...selectedIds]
+      // 撤销快照：打标签前每篇的标签集合
+      const beforeTags = new Map<string, string[]>()
+      for (const d of useStore.getState().docs) {
+        if (ids.includes(d.id)) beforeTags.set(d.id, [...(d.tags || [])])
+      }
       try {
         const r = await batchTranscripts({ action: 'tag', ids, tags, tagMode: mode })
         const failed = new Set((r.failed || []).map(f => f.id))
@@ -903,7 +955,23 @@ export function DocLibrary() {
           return { ...d, tags: merged }
         }))
         if (r.failed?.length) addToast(`已打标签 ${r.affected} 个，${r.failed.length} 个失败`, 'error')
-        else addToast(`已为 ${r.affected} 个文档打标签`)
+        else addToast(`已为 ${r.affected} 个文档打标签`, 'success', {
+          actionLabel: '撤销',
+          duration: 6000,
+          onAction: () => {
+            void (async () => {
+              try {
+                // 标签是逐篇异构的，batch 端点只能统一替；撤销用逐篇 PATCH
+                await Promise.all([...beforeTags].map(([id, old]) =>
+                  updateTranscript(id, { tags: old })))
+                setDocs(useStore.getState().docs.map(d =>
+                  beforeTags.has(d.id) ? { ...d, tags: beforeTags.get(d.id)! } : d))
+              } catch (err) {
+                addToast(`撤销失败：${getErrorMessage(err)}`, 'error')
+              }
+            })()
+          },
+        })
       } catch (err) {
         addToast(getErrorMessage(err), 'error')
       }
@@ -1752,7 +1820,10 @@ export function DocLibrary() {
           onExport={handleBatchExport}
           onSynthesize={handleOpenSynthesize}
           pendingCount={pendingSelected.length}
-          onTranscribe={() => batchTranscribe.open(pendingSelected.map(d => ({ id: d.id, title: d.title })))}
+          redoCount={redoSelected.length}
+          onTranscribe={() => batchTranscribe.open(
+            transcribableSelected.map(d => ({ id: d.id, title: d.title })),
+          )}
           generateCount={generateSelected.length}
           onGenerate={() => {
             const excluded = selectedIds.size - generateSelected.length
@@ -1765,7 +1836,7 @@ export function DocLibrary() {
               willRegenerate: (d.modes?.length ?? 0) > 0,
             })))
           }}
-          onMove={fid => runBatch(() => moveDocs([...selectedIds], fid))}
+          onMove={fid => runBatch(() => moveDocs([...selectedIds], fid, { undo: true }))}
           onTag={handleBatchTag}
           onClassify={handleOpenClassify}
           onDelete={() => setDeleteTargets([...selectedIds])}
@@ -1886,6 +1957,7 @@ export function DocLibrary() {
           onCancel={batchTranscribe.cancel}
           onClose={batchTranscribe.reset}
           onBackground={batchTranscribe.sendToBackground}
+          redoCount={transcribeRedoCount}
         />
       )}
 

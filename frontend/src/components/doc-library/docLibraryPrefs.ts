@@ -37,12 +37,12 @@ export interface DocLibraryPrefs {
 export const PREFS_VERSION = 1
 
 /**
- * 筛选小节的 id —— 顺序即渲染顺序（按使用频次排：文件夹范围 → 类型 → 正文状态 → 标签
- * → 标题 → 日期）。
+ * 筛选小节的 id —— 顺序即渲染顺序（按使用频次排：文件夹范围 → 类型 → 正文状态 →
+ * 生成产物 → 标签 → 标题 → 日期）。
  * 放这里而不是 filters.tsx，是因为 `FilterPopover` 要用它生成「默认全展开」的顺序；
  * 「有哪些小节」写两处，早晚会有一边漏改。
  */
-export const SECTION_IDS = ['folder', 'type', 'transcribe', 'tag', 'title', 'date'] as const
+export const SECTION_IDS = ['folder', 'type', 'transcribe', 'product', 'tag', 'title', 'date'] as const
 export type SectionId = typeof SECTION_IDS[number]
 
 const DEFAULTS: DocLibraryPrefs = {

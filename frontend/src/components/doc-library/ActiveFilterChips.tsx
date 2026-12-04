@@ -15,7 +15,7 @@ import { useMemo } from 'react'
 import { X } from 'lucide-react'
 import { useStore } from '../../store'
 import { buildFolderTree } from './folderTree'
-import { clearAllFilters, dateRangeSummary, transcribeLabel, typeLabel } from './filters'
+import { clearAllFilters, dateRangeSummary, productLabel, transcribeLabel, typeLabel } from './filters'
 
 interface Chip {
   key: string
@@ -29,6 +29,7 @@ export function ActiveFilterChips({ onOpen }: { onOpen: () => void }) {
   const activeFolderId = useStore(s => s.activeFolderId)
   const activeType = useStore(s => s.activeType)
   const activeTranscribe = useStore(s => s.activeTranscribe)
+  const activeProduct = useStore(s => s.activeProduct)
   const activeTags = useStore(s => s.activeTags)
   const titleFilter = useStore(s => s.titleFilter)
   const dateFrom = useStore(s => s.dateFrom)
@@ -36,6 +37,7 @@ export function ActiveFilterChips({ onOpen }: { onOpen: () => void }) {
   const setActiveFolderId = useStore(s => s.setActiveFolderId)
   const setActiveType = useStore(s => s.setActiveType)
   const setActiveTranscribe = useStore(s => s.setActiveTranscribe)
+  const setActiveProduct = useStore(s => s.setActiveProduct)
   const setActiveTags = useStore(s => s.setActiveTags)
   const setTitleFilter = useStore(s => s.setTitleFilter)
   const setDateRange = useStore(s => s.setDateRange)
@@ -60,6 +62,12 @@ export function ActiveFilterChips({ onOpen }: { onOpen: () => void }) {
       label: '正文',
       value: transcribeLabel(activeTranscribe),
       clear: () => setActiveTranscribe(''),
+    })
+  }
+  if (activeProduct) {
+    chips.push({
+      key: 'product', label: '产物', value: productLabel(activeProduct),
+      clear: () => setActiveProduct(''),
     })
   }
   // 标签是多选，各占一个 chip —— 把「清除标签」做成一个 chip 的话，用户看不出选了哪几个

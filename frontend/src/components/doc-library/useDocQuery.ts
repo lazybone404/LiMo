@@ -67,6 +67,8 @@ export interface DocFilter {
    * 表现出来是「筛出来的列表少了一大截」，没有任何报错。
    */
   transcribe: '' | 'pending' | 'done'
+  /** 生成产物筛选：'' = 不限；'none' = 未生成笔记；'notes' = 已生成笔记 */
+  product: '' | 'none' | 'notes'
 }
 
 /**
@@ -117,6 +119,10 @@ export function filterDocs(
   if (q.transcribe) {
     // 缺键读作 `'done'` —— 本字段上线前导入的文档全都没有这个键，它们都是有正文的。
     result = result.filter(d => (d.transcribeState ?? 'done') === q.transcribe)
+  }
+  if (q.product) {
+    const hasNotes = (d: DocEntry) => (d.modes || []).includes('notes')
+    result = result.filter(d => q.product === 'notes' ? hasNotes(d) : !hasNotes(d))
   }
   const titleNeedle = q.title.trim().toLowerCase()
   if (titleNeedle) {
@@ -255,7 +261,7 @@ export interface DocQueryInput extends DocFilter {
 }
 
 export function useDocQuery(input: DocQueryInput) {
-  const { docs, query, title, type, tags, folderId, dateFrom, dateTo, transcribe, sort, folders, tree } = input
+  const { docs, query, title, type, tags, folderId, dateFrom, dateTo, transcribe, product, sort, folders, tree } = input
 
   const [hits, setHits] = useState<SearchHit[]>([])
   const [searching, setSearching] = useState(false)
@@ -308,9 +314,9 @@ export function useDocQuery(input: DocQueryInput) {
   // ⚠️ `tags` 是数组：调用方必须传引用稳定的值（从 store 取，勿在渲染里写 `[]` 字面量），
   // 否则每次渲染都重算一遍过滤。
   const { result, matchedIds, snippetById, rankOf } = useMemo(
-    () => buildResultSet(docs, { title, type, tags, folderId, dateFrom, dateTo, transcribe },
+    () => buildResultSet(docs, { title, type, tags, folderId, dateFrom, dateTo, transcribe, product },
       query, hits, folders, tree),
-    [docs, title, type, tags, folderId, dateFrom, dateTo, transcribe, query, hits, folders, tree],
+    [docs, title, type, tags, folderId, dateFrom, dateTo, transcribe, product, query, hits, folders, tree],
   )
   const visible = useMemo(() => sortDocs(result, sort, rankOf), [result, sort, rankOf])
 

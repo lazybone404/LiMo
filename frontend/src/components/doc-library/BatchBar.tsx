@@ -41,6 +41,11 @@ export interface BatchBarProps {
    * 这也是它与合成按钮的差别：合成是「没选够 2 篇就禁用」，转录是「没有可做的事就不出现」。
    */
   pendingCount: number
+  /**
+   * 选中集合里**已有正文、仍可重新转录**的篇数（有 URL 或本地源文件）。
+   * 与 `pendingCount` 分开：两者都 >0 时按钮照样出现，但提示语要说清会覆盖。
+   */
+  redoCount: number
   /** 打开批量转录的确认对话框（**零请求**，用户按「开始转录」才真的跑） */
   onTranscribe: () => void
   /**
@@ -80,7 +85,7 @@ function Sep() {
 export function BatchBar({
   selectedCount, renderedCount, totalMatches, folders, busy, allSelected,
   onToggleSelectAll, onExport, onMove, onTag, onClassify, onDelete, onClear, onSynthesize,
-  pendingCount, onTranscribe, generateCount, onGenerate,
+  pendingCount, redoCount, onTranscribe, generateCount, onGenerate,
   onCreateFolder,
   folderCount, onMoveFolders, onDeleteFolders, folderExcludeIds,
 }: BatchBarProps) {
@@ -134,9 +139,13 @@ export function BatchBar({
         {/* ── 产出段：产生新东西（点错的代价只是多一份产物）── */}
         {/* 转录排在合成之前：它补的是材料本身（正文），合成与导出都建立在正文之上。
             ⚠️ 只在真有待转录的文档时出现 —— 选中项都已有正文时留着它是噪音。 */}
-        {pendingCount > 0 && (
+        {(pendingCount + redoCount) > 0 && (
           <button onClick={onTranscribe} disabled={busy} data-batch-transcribe
-            title={`转录选中的 ${pendingCount} 篇待转录文档`}
+            title={redoCount === 0
+              ? `转录选中的 ${pendingCount} 篇待转录文档`
+              : pendingCount === 0
+                ? `重新转录选中的 ${redoCount} 篇（会覆盖现有正文）`
+                : `转录 ${pendingCount + redoCount} 篇（其中 ${redoCount} 篇已有正文，将重新转录）`}
             className="w-6 h-6 rounded-md hover:bg-accent/10 flex items-center justify-center disabled:opacity-50 disabled:hover:bg-transparent">
             <AudioLines size={13} className="text-accent" />
           </button>
