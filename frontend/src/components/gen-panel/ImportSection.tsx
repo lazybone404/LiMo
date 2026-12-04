@@ -2,6 +2,7 @@ import { useMemo, useState, useCallback } from 'react'
 import { Plus, Link, FileText, Image, Upload, Loader2, X, Film, Paperclip, KeyRound } from 'lucide-react'
 import { EngineSelect, type EngineOption } from './EngineSelect'
 import { getSubScenario, DROP_ACCEPT, INPUT_TYPE_LABELS, IMPORTING_LABELS } from './constants'
+import { planBatchUrls } from './batchImport'
 import { useStore } from '../../store'
 import { formatSize } from '../../lib/format'
 
@@ -103,6 +104,21 @@ export function ImportSection(props: Props) {
 
   const dropZoneClass = (base: string) =>
     `${base} ${dragOver ? '!border-accent !bg-accent/10' : ''}`
+
+  /**
+   * 网页/视频输入框是多行 textarea（2026-12-04）：单行 `<input>` 装不下换行，
+   * 粘贴多条链接时浏览器会把换行压成空格，批量识别就没法按行拆。
+   * 高度随内容长、封顶 120px；Enter 提交沿用旧习惯，Shift+Enter 换行。
+   */
+  const autoGrow = (el: HTMLTextAreaElement) => {
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight, 120) + 'px'
+  }
+
+  /** 当前输入里的链接行数（≥2 时按钮改为「批量导入 N 条链接」） */
+  const urlBatchCount = (p.inputType === 'link' || p.inputType === 'video') && !p.fileObj
+    ? planBatchUrls(p.importInput).candidates.length
+    : 0
 
   // 动态文件子类型：从 capabilities 获取
   const caps = useStore(s => s.capabilities)
@@ -210,16 +226,34 @@ export function ImportSection(props: Props) {
         </>
       )}
 
-      {/* 网页 / 文本 — 纯输入框 */}
-      {(p.inputType === 'link' || p.inputType === 'text') && (
+      {/* 网页 — 多行输入框（可一次粘贴多条链接） */}
+      {p.inputType === 'link' && (
         <>
           <div className="flex items-center gap-1 text-[11px] text-disabled">
             <Plus size={12} />
-            <span>{p.inputType === 'link' ? '粘贴网页链接' : '粘贴或输入文本'}</span>
+            <span>粘贴网页链接（可多行）</span>
+          </div>
+          <textarea rows={1} value={p.importInput}
+            onChange={e => { p.setImportInput(e.target.value); autoGrow(e.currentTarget) }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); p.handleImport() }
+            }}
+            placeholder="https://example.com/article/..."
+            disabled={false}
+            className="w-full px-2.5 py-2 bg-elevated border border-border-default rounded-lg text-[13px] font-mono outline-none placeholder:text-disabled resize-none disabled:opacity-50" />
+        </>
+      )}
+
+      {/* 文本 — 纯输入框 */}
+      {p.inputType === 'text' && (
+        <>
+          <div className="flex items-center gap-1 text-[11px] text-disabled">
+            <Plus size={12} />
+            <span>粘贴或输入文本</span>
           </div>
           <input value={p.importInput} onChange={e => p.setImportInput(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && p.handleImport()}
-            placeholder={p.inputType === 'link' ? 'https://example.com/article/...' : '粘贴聊天记录、文章、笔记...'}
+            placeholder="粘贴聊天记录、文章、笔记..."
             disabled={false}
             className="w-full px-2.5 py-2 bg-elevated border border-border-default rounded-lg text-[13px] font-mono outline-none placeholder:text-disabled disabled:opacity-50" />
           {/* 文本类型：支持上传 MD/TXT 文件 */}
@@ -250,13 +284,16 @@ export function ImportSection(props: Props) {
           {!p.fileObj && (
             <>
               <div className="flex items-center gap-1 text-[11px] text-disabled">
-                <Plus size={12} /><span>粘贴视频链接</span>
+                <Plus size={12} /><span>粘贴视频链接（可多行）</span>
               </div>
-              <input value={p.importInput} onChange={e => p.setImportInput(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && p.handleImport()}
+              <textarea rows={1} value={p.importInput}
+                onChange={e => { p.setImportInput(e.target.value); autoGrow(e.currentTarget) }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); p.handleImport() }
+                }}
                 placeholder="https://www.bilibili.com/video/... 或 YouTube 链接"
                 disabled={false}
-                className="w-full px-2.5 py-2 bg-elevated border border-border-default rounded-lg text-[13px] font-mono outline-none placeholder:text-disabled disabled:opacity-50" />
+                className="w-full px-2.5 py-2 bg-elevated border border-border-default rounded-lg text-[13px] font-mono outline-none placeholder:text-disabled resize-none disabled:opacity-50" />
               <div className="flex items-center gap-2">
                 <div className="flex-1 h-px bg-border-default" />
                 <span className="text-[10px] text-disabled">或上传本地音视频</span>
@@ -401,6 +438,7 @@ export function ImportSection(props: Props) {
         className="w-full py-1.5 bg-accent text-on-accent text-[12px] font-medium rounded-full hover:bg-accent-hover disabled:opacity-40 transition-all">
         {p.importing
           ? (IMPORTING_LABELS[p.inputType] || '导入中...')
+          : urlBatchCount >= 2 ? `批量导入 ${urlBatchCount} 条链接`
           : MEDIA_INPUT_TYPES.includes(p.inputType) && p.fileObj ? '导入文件'
           : MEDIA_INPUT_TYPES.includes(p.inputType) && p.importInput.trim() ? '导入 URL'
           : '导入'}

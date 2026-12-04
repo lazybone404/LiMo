@@ -16,13 +16,14 @@
 import { useCallback, useRef, useState } from 'react'
 
 import { useStore } from '../../store'
-import { ingestFile, ingestText, type ProbeOnlyOptions } from '../../api/ingest'
+import { ingestFile, ingestText, ingestURL, type ProbeOnlyOptions } from '../../api/ingest'
 import { processImage } from '../../api/generate'
 import { registerAbort, unregisterAbort } from '../../api/taskManager'
 import { optimisticDoc } from '../../lib/docEntry'
 import {
   WARN_FILE_BYTES,
   planBatchFiles,
+  planBatchUrls,
   type BatchCandidate,
   type BatchKind,
 } from './batchImport'
@@ -35,6 +36,8 @@ export interface BatchItem {
   size: number
   kind: BatchKind | null
   subType: string
+  /** 文件条目 / 链接条目 —— 链接没有体积，对话框据此隐藏那一列 */
+  source: 'file' | 'url'
   status: BatchItemStatus
   /** 进度阶段（导入中）或失败原因（失败 / 跳过）。 */
   message: string
@@ -56,8 +59,8 @@ export interface BatchImportResult {
 }
 
 /** 文档类条目的兜底 sourceType —— 后端给了 `sourceType` 时以它为准（见 `optimisticDoc`）。 */
-function fallbackType(kind: BatchKind | null): string {
-  return kind || 'file'
+function fallbackType(candidate: BatchCandidate): string {
+  return candidate.source === 'url' ? 'webpage' : (candidate.kind || 'file')
 }
 
 /** 单次导入的终态。`aborted` 是第三种，不能并进 `failed`：取消不是失败。 */
@@ -96,6 +99,26 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
       size: c.file.size,
       kind: c.kind,
       subType: c.subType,
+      source: 'file',
+      status: c.reject ? 'skipped' : 'queued',
+      message: c.reject,
+    })))
+    setPhase('confirm')
+  }, [])
+
+  /** 多行链接 → 同一个确认对话框；零请求，用户按「开始导入」才逐条发。 */
+  const startUrls = useCallback((text: string) => {
+    const { candidates, truncated } = planBatchUrls(text)
+    setTruncated(truncated)
+    candidatesRef.current = candidates
+    cancelledRef.current = false
+    setItems(candidates.map((c, i) => ({
+      key: `b${i}`,
+      name: c.url,
+      size: 0,
+      kind: null,
+      subType: '',
+      source: 'url',
       status: c.reject ? 'skipped' : 'queued',
       message: c.reject,
     })))
@@ -142,6 +165,10 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
       else settle({ type: 'error', message: err })
     }
 
+    if (candidate.source === 'url') {
+      ingestURL(candidate.url, onProgress, onDone, onError, signal, probeOpts)
+      return
+    }
     if (candidate.kind === 'text') {
       candidate.file.text()
         .then(text => ingestText(text, onProgress, onDone, onError, signal, probeOpts))
@@ -174,7 +201,7 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
       // 识别阶段已经判死的条目（不支持的类型 / 超过 2GB）不再尝试。
       if (candidate.reject) { result.skipped++; continue }
 
-      if (candidate.file.size > WARN_FILE_BYTES) {
+      if (candidate.source === 'file' && candidate.file.size > WARN_FILE_BYTES) {
         patch(key, { message: '文件较大，上传与解析可能较慢' })
       }
 
@@ -183,7 +210,10 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
       const ctrl = new AbortController()
       ctrlRef.current = ctrl
       registerAbort(taskKey, ctrl)
-      setProcessing(taskKey, { kind: 'import', title: candidate.file.name })
+      setProcessing(taskKey, {
+        kind: 'import',
+        title: candidate.source === 'url' ? candidate.url : candidate.file.name,
+      })
       patch(key, { status: 'running', message: '' })
 
       let outcome: RunOutcome
@@ -223,14 +253,14 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
 
       if (isDup) {
         // 库里没有这一篇时补一条乐观条目 —— 与单文件导入的去重分支同一处理。
-        if (!existing && doc.id) useStore.getState().addDoc(optimisticDoc(doc, fallbackType(candidate.kind)))
+        if (!existing && doc.id) useStore.getState().addDoc(optimisticDoc(doc, fallbackType(candidate)))
         patch(key, { status: 'duplicate', message: '已存在' })
         result.duplicate++
         continue
       }
 
       if (!existing) {
-        useStore.getState().addDoc(optimisticDoc(doc, fallbackType(candidate.kind)))
+        useStore.getState().addDoc(optimisticDoc(doc, fallbackType(candidate)))
         if (!firstNewId) {
           firstNewId = doc.id
           firstNewPending = doc.transcribeState === 'pending'
@@ -241,7 +271,7 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
 
       // 图片的「导入后自动提取文字」与单文件路径一致；这里只刷产物、不切视图，
       // 批量结束后由下面的收尾统一决定停在哪一页。
-      if (preOcr && candidate.kind === 'image' && doc.id) {
+      if (preOcr && candidate.source === 'file' && candidate.kind === 'image' && doc.id) {
         const processKey = doc.id + '__process'
         setProcessing(processKey, { kind: 'process', mode: 'extract' })
         try {
@@ -281,7 +311,7 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
     )))
   }, [phase, reset])
 
-  return { items, phase, truncated, start, confirm, cancel, reset }
+  return { items, phase, truncated, start, startUrls, confirm, cancel, reset }
 }
 
 function summaryText(r: BatchImportResult): string {

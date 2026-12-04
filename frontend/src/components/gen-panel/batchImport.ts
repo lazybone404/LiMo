@@ -41,7 +41,8 @@ export interface ClassifiedFile {
  * 不写成 `extends ClassifiedFile`：认不出来的文件也要留在清单里给用户看原因，
  * 而那种条目没有类别。继承会让 `kind` 的类型被迫收窄成非空，与这个事实矛盾。
  */
-export interface BatchCandidate {
+export interface FileBatchCandidate {
+  source: 'file'
   file: File
   /** 识别出的类别。认不出来时为 `null`。 */
   kind: BatchKind | null
@@ -50,6 +51,16 @@ export interface BatchCandidate {
   /** 不能导入的原因。空串表示可以导入。 */
   reject: string
 }
+
+/** 多行链接里的一条（A 部分，2026-12-04）。与文件条目同走一个串行循环。 */
+export interface UrlBatchCandidate {
+  source: 'url'
+  url: string
+  /** 不能导入的原因（如「不是链接」）。空串表示可以导入。 */
+  reject: string
+}
+
+export type BatchCandidate = FileBatchCandidate | UrlBatchCandidate
 
 function endsWithAny(name: string, exts: string[] | undefined): boolean {
   if (!exts) return false
@@ -81,12 +92,12 @@ export function classifyFile(file: File): ClassifiedFile | null {
  * 把它们标在条目上而不是直接丢掉，是为了让用户在确认之前就看到「这个文件不会被导入」——
  * 静默丢弃会让用户以为漏选了。
  */
-export function buildBatchCandidates(files: File[]): BatchCandidate[] {
-  return files.map((file) => {
+export function buildBatchCandidates(files: File[]): FileBatchCandidate[] {
+  return files.map((file): FileBatchCandidate => {
     const hit = classifyFile(file)
-    if (!hit) return { file, kind: null, subType: '', reject: '不支持的文件类型' }
-    if (file.size > MAX_FILE_BYTES) return { ...hit, file, reject: '超过 2GB 上传上限' }
-    return { ...hit, file, reject: '' }
+    if (!hit) return { source: 'file', file, kind: null, subType: '', reject: '不支持的文件类型' }
+    if (file.size > MAX_FILE_BYTES) return { source: 'file', ...hit, file, reject: '超过 2GB 上传上限' }
+    return { source: 'file', ...hit, file, reject: '' }
   })
 }
 
@@ -95,7 +106,34 @@ export function buildBatchCandidates(files: File[]): BatchCandidate[] {
  *
  * 截断放在识别之前：超出的文件连条目都不生成，避免用户看到一屏「其实不会导入」的行。
  */
-export function planBatchFiles(files: File[]): { candidates: BatchCandidate[]; truncated: number } {
+export function planBatchFiles(files: File[]): { candidates: FileBatchCandidate[]; truncated: number } {
   const accepted = files.slice(0, BATCH_MAX_FILES)
   return { candidates: buildBatchCandidates(accepted), truncated: files.length - accepted.length }
+}
+
+/**
+ * 多行链接 → 条目（2026-12-04）。
+ *
+ * 判据只在调用方：**非空行 ≥ 2** 才走批量（`candidates.length >= 2`），恰好一行时
+ * 继续走原来的单条导入，行为逐字不变。
+ *
+ * ⚠️ 去重按**原始文本**（trim 后逐字比较）而不是归一化 URL：真正的去重判据在后端
+ * `find_by_url`，前端再归一化一次就是第二份判据，两边对「什么算同一个链接」迟早分叉。
+ */
+export function planBatchUrls(text: string): { candidates: UrlBatchCandidate[]; truncated: number } {
+  const seen = new Set<string>()
+  const all: UrlBatchCandidate[] = []
+  // 只按 LF 切分，CR 交给 trim —— 正则里的转义在模板字符串/生成脚本里容易被吃掉
+  for (const raw of text.split(String.fromCharCode(10))) {
+    const line = raw.trim()
+    if (!line || seen.has(line)) continue
+    seen.add(line)
+    all.push({
+      source: 'url',
+      url: line,
+      reject: /^https?:/i.test(line) ? '' : '不是链接',
+    })
+  }
+  const accepted = all.slice(0, BATCH_MAX_FILES)
+  return { candidates: accepted, truncated: all.length - accepted.length }
 }

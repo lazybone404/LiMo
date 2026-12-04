@@ -16,6 +16,7 @@ import {
   buildBatchCandidates,
   classifyFile,
   planBatchFiles,
+  planBatchUrls,
 } from '../components/gen-panel/batchImport'
 import { DROP_ACCEPT } from '../components/gen-panel/constants'
 
@@ -105,5 +106,36 @@ describe('planBatchFiles', () => {
     const { candidates, truncated } = planBatchFiles([makeFile('a.txt'), makeFile('b.txt')])
     expect(candidates).toHaveLength(2)
     expect(truncated).toBe(0)
+  })
+})
+
+
+describe('planBatchUrls', () => {
+  const LF = String.fromCharCode(10)
+
+  it('按行拆分、去空行、去重（保留第一次出现）', () => {
+    const text = [
+      'https://a.com/1', '', '  https://b.com/2  ', 'https://a.com/1', '',
+    ].join(LF)
+    const { candidates, truncated } = planBatchUrls(text)
+    expect(candidates.map(c => c.url)).toEqual(['https://a.com/1', 'https://b.com/2'])
+    expect(candidates.every(c => c.source === 'url' && c.reject === '')).toBe(true)
+    expect(truncated).toBe(0)
+  })
+
+  it('不以 http(s) 开头的行标为不可导入，但保留在清单里', () => {
+    const text = 'https://a.com/1' + LF + '随便一段文字'
+    const { candidates } = planBatchUrls(text)
+    expect(candidates).toHaveLength(2)
+    expect(candidates[1].reject).toBe('不是链接')
+  })
+
+  it(`超过 ${BATCH_MAX_FILES} 行时截断并报告数量`, () => {
+    const text = Array.from(
+      { length: BATCH_MAX_FILES + 3 }, (_, i) => `https://e.com/${i}`,
+    ).join(LF)
+    const { candidates, truncated } = planBatchUrls(text)
+    expect(candidates).toHaveLength(BATCH_MAX_FILES)
+    expect(truncated).toBe(3)
   })
 })

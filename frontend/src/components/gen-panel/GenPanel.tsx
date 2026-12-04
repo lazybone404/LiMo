@@ -14,6 +14,7 @@ import { EngineSelect, type EngineOption } from './EngineSelect'
 import { ImportSection, type ImportError } from './ImportSection'
 import { BatchImportDialog } from './BatchImportDialog'
 import { useBatchImport } from './useBatchImport'
+import { planBatchUrls } from './batchImport'
 import { GenerateOptions } from './GenerateOptions'
 import { ImageModeCards } from './ImageModeCards'
 import { EpubInterpretPanel } from '../preview/EpubInterpretPanel'
@@ -473,6 +474,12 @@ export function GenPanel() {
   }
 
   const handleImport = () => {
+    // 多行链接 → 批量确认对话框（零请求）。判据是「非空行 ≥ 2」，恰好一行时
+    // 继续走原来的单条导入，行为逐字不变。
+    if ((inputType === 'link' || inputType === 'video') && !fileObj) {
+      const plan = planBatchUrls(importInput)
+      if (plan.candidates.length >= 2) { batchImport.startUrls(importInput); return }
+    }
     const importTitle = fileObj?.name || importInput.trim().slice(0, 40) || '导入'
 
     // P1-20：同源防重入——同一来源（文件名/URL/文本）已有导入任务在跑则忽略，

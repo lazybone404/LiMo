@@ -13,7 +13,7 @@ import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Check, CircleDashed, Copy, FileText, FileType, Film, Image as ImageIcon,
-  Loader2, MinusCircle, XCircle,
+  Loader2, MinusCircle, XCircle, Link,
 } from 'lucide-react'
 
 import { type BatchItem, type BatchPhase } from './useBatchImport'
@@ -24,12 +24,14 @@ const SUB_LABEL: Record<string, string> = {
 }
 
 function kindLabel(item: BatchItem): string {
+  if (item.source === 'url') return '链接'
   if (item.kind === 'file') return SUB_LABEL[item.subType] || '文档'
   return KIND_LABEL[item.kind || ''] || '未知'
 }
 
 function KindIcon({ item }: { item: BatchItem }) {
   const size = 13
+  if (item.source === 'url') return <Link size={size} />
   if (item.kind === 'video') return <Film size={size} />
   if (item.kind === 'image') return <ImageIcon size={size} />
   if (item.kind === 'text') return <FileType size={size} />
@@ -130,7 +132,7 @@ export function BatchImportDialog({
               <div className="flex-1 min-w-0">
                 <div className="text-[13px] text-foreground truncate" title={item.name}>{item.name}</div>
                 <div className="text-[11px] text-disabled truncate">
-                  {kindLabel(item)} · {formatSize(item.size)}
+                  {kindLabel(item)}{item.source === 'file' ? ` · ${formatSize(item.size)}` : ''}
                   {item.message && <span className={item.status === 'failed' ? ' text-error' : ''}>
                     {' · '}{item.message}
                   </span>}
