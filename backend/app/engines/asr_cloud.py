@@ -36,14 +36,24 @@ class DashScopeASREngine(Engine):
 
     @staticmethod
     def _find_transcription_url(output: dict) -> str | None:
-        """从 fun-asr 的嵌套结构中提取 transcription_url"""
-        for item in output.get("results", []):
-            inner = item.get("output", {})
-            for sub in inner.get("results", []):
+        """从异步结果里找 `transcription_url` —— **两种形状都要认**。
+
+        - fun-asr：`results[].output.results[].transcription_url`（嵌套）；
+        - paraformer-v2：`results[].transcription_url`（直接一层）。
+        只认前者的失效形态是「任务 SUCCEEDED、1 秒内返回 0 段」，随后整篇被判
+        「ASR 引擎失败」——日志里看不出是解析问题，看起来像音频里没人说话。
+        """
+        for item in output.get("results", []) or []:
+            if item.get("transcription_url"):
+                return item["transcription_url"]
+            inner = item.get("output") or {}
+            if inner.get("transcription_url"):
+                return inner["transcription_url"]
+            for sub in inner.get("results", []) or []:
                 t_url = sub.get("transcription_url")
                 if t_url:
                     return t_url
-        return None
+        return output.get("transcription_url") or None
 
     def _call_realtime(self, file_path: str, model: str) -> dict:
         """实时模型（fun-asr-realtime）→ 同步 Recognition API，直接传本地文件"""

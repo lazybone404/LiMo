@@ -352,7 +352,8 @@ class VideoAdapter(PipelineAdapter):
 
         if not asr_result.get("segments"):
             # 汇总 ASR 失败原因
-            fail_reasons = [w for w in warnings if "失败" in w or "不可用" in w]
+            fail_reasons = [w for w in warnings
+                            if "失败" in w or "不可用" in w or "未识别" in w]
             detail = "; ".join(fail_reasons) if fail_reasons else "所有语音识别引擎均失败"
             raise FatalError(f"语音转写失败: {detail}")
 
@@ -585,6 +586,7 @@ class VideoAdapter(PipelineAdapter):
         if cancel_event and cancel_event.is_set():
             raise FatalError("操作已取消")
         logger.info("ASR: 尝试 %s (model=%s)", eng_name, model_name)
+        errored = False
         try:
             result = await asyncio.to_thread(engine.run, str(audio_path), cancel_event=cancel_event)
             if result and result.segments:
@@ -603,10 +605,14 @@ class VideoAdapter(PipelineAdapter):
         except FatalError:
             raise  # 取消或其他致命错误，直接抛出
         except Exception as e:
+            errored = True
             warnings.append(f"ASR {eng_name} 失败: {e}")
             logger.warning("ASR %s 失败: %s", eng_name, str(e)[:120])
 
-        warnings.insert(0, f"ASR 引擎失败: {eng_name}")
+        # 引擎正常返回但 0 段：这不是「引擎失败」，而是音频里没有可识别的人声
+        # （纯音乐 / 静音）。区分开，用户才不会去反复重试或换 Key。
+        warnings.insert(0, f"ASR 引擎失败: {eng_name}" if errored
+                        else "未识别到语音（音频可能只有音乐或静音）")
         return {"segments": [], "language": "unknown"}
 
     async def _adapt_local(self, input: PipelineInput, on_progress=None) -> AdapterOutput:
@@ -638,7 +644,8 @@ class VideoAdapter(PipelineAdapter):
             pg("transcribing", "error", "转写失败", 90)
             # 汇总 ASR 失败原因（对齐 URL 路径）：warnings 里带「失败/不可用」的原因
             # （如「ASR dashscope-asr 失败: DashScope API key 未配置」），让用户看到具体原因
-            fail_reasons = [w for w in warnings if "失败" in w or "不可用" in w]
+            fail_reasons = [w for w in warnings
+                            if "失败" in w or "不可用" in w or "未识别" in w]
             detail = "; ".join(fail_reasons) if fail_reasons else "所有语音识别引擎均失败"
             raise FatalError(f"语音转写失败: {detail}")
 
