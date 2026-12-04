@@ -807,8 +807,12 @@ export function DocLibrary() {
             for (const [fid, groupIds] of groups) {
               await batchTranscripts({ action: 'move', ids: groupIds, folderId: fid })
             }
+            // 只回填这次移动的 ids：快照里还有全库其它文档，过宽会把撤销期间
+            // 被别的操作移动过的文档也改回旧值，而服务端并没有改。
             setDocs(useStore.getState().docs.map(d =>
-              beforeFolder.has(d.id) ? { ...d, folderId: beforeFolder.get(d.id) } : d))
+              ids.includes(d.id) && beforeFolder.has(d.id)
+                ? { ...d, folderId: beforeFolder.get(d.id) }
+                : d))
             refreshFolders()
           } catch (err) {
             addToast(`撤销失败：${getErrorMessage(err)}`, 'error')

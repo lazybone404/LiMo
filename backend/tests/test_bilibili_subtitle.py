@@ -200,3 +200,25 @@ def test_ep_url_resolves_season_then_player(monkeypatch):
     assert out["title"] == "番剧标题"
     assert out["cover_url"] == "https://cover/ep.jpg"
     assert len(out["segments"]) == 2
+
+
+def test_ss_url_uses_season_id_param(monkeypatch):
+    def fake_get(url, *, headers, params=None, timeout=10, attempts=2):
+        if url.endswith("/pgc/view/web/season"):
+            assert params == {"season_id": "28747"}
+            return {"result": {"title": "季标题", "cover": "https://cover/s.jpg",
+                               "episodes": [{"id": 1, "bvid": "BV1ss", "cid": 77,
+                                             "cover": "https://cover/s.jpg"}]}}
+        if url.endswith("/x/player/wbi/v2"):
+            return {"code": 0, "data": {"subtitle": {"subtitles": [
+                {"lan": "zh", "subtitle_url": "https://sub.example/zh.json"}]}}}
+        if "sub.example" in url:
+            return SUBS
+        raise AssertionError(url)
+
+    monkeypatch.setattr(bs, "_get_json", fake_get)
+    monkeypatch.setattr(bs, "_wbi_sign", lambda params, headers: params)
+    out = bs.fetch_subtitles("https://www.bilibili.com/bangumi/play/ss28747", "SESSDATA=abc")
+    assert out is not None
+    assert out["title"] == "季标题"
+    assert len(out["segments"]) == 2

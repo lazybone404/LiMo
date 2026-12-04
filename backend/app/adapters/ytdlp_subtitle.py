@@ -9,6 +9,7 @@ extract 约 2–5 秒，而专用接口通常 <1 秒；把它放前面会让所�
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import tempfile
@@ -23,20 +24,27 @@ _LANG_PRIORITY = ("zh", "en", "ja")
 _FORMAT_ORDER = ("vtt", "srt", "json3")
 
 
-def _pick_track(info: dict) -> tuple[str, str, str] | None:
-    """返回 `(language, ext, url)`；人工轨优先，其次自动轨。"""
-    for pool in (info.get("subtitles") or {}, info.get("automatic_captions") or {}):
-        if not pool:
-            continue
-        for want in _LANG_PRIORITY:
-            for lang, entries in pool.items():
-                if not str(lang).lower().startswith(want):
-                    continue
+def _pick_from_pool(pool: dict) -> tuple[str, str, str] | None:
+    for want in _LANG_PRIORITY:
+        for lang, entries in pool.items():
+            if str(lang).lower().startswith(want):
                 for ext in _FORMAT_ORDER:
                     for e in entries or []:
                         if e.get("ext") == ext and e.get("url"):
                             return lang, ext, e["url"]
+    # 人工池里没有中/英/日：任何语言的人工轨仍优先于自动轨
+    for lang, entries in pool.items():
+        for ext in _FORMAT_ORDER:
+            for e in entries or []:
+                if e.get("ext") == ext and e.get("url"):
+                    return lang, ext, e["url"]
     return None
+
+
+def _pick_track(info: dict) -> tuple[str, str, str] | None:
+    """返回 `(language, ext, url)`；人工轨优先，其次自动轨。"""
+    return (_pick_from_pool(info.get("subtitles") or {})
+            or _pick_from_pool(info.get("automatic_captions") or {}))
 
 
 def _parse_timed_text(text: str) -> list[dict]:
@@ -55,8 +63,8 @@ def _parse_timed_text(text: str) -> list[dict]:
         g = [int(x) for x in m.groups()]
         start = g[0] * 3600 + g[1] * 60 + g[2] + g[3] / 1000
         end = g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000
-        content = " ".join(
-            ln for ln in lines if "-->" not in ln and not ln.strip().isdigit())
+        # 序号只出现在 `-->` 之前的首行；内容是纯数字（年份/编号）时必须保留
+        content = " ".join(lines[lines.index(time_line) + 1:])
         content = re.sub(r"<[^>]+>", "", content).strip()
         if content:
             segments.append({"start": round(start, 2), "end": round(end, 2),
@@ -112,10 +120,14 @@ def fetch_subtitles(url: str, headers: dict, proxy: str = "") -> dict | None:
     try:
         resp = requests.get(track_url, headers=headers, timeout=20)
         resp.raise_for_status()
+        # ⚠️ 不能用 resp.text：`text/vtt` 不带 charset 时 requests 按 ISO-8859-1
+        # 解码，中日韩字幕会变成乱码；时间轴仍是 ASCII，切段照样成功 —— 乱码正文
+        # 被当成有效结果保存，零报错。
+        text = resp.content.decode("utf-8-sig", errors="replace")
         if ext == "json3":
-            segments = _parse_json3(resp.json())
+            segments = _parse_json3(json.loads(text))
         else:
-            segments = _parse_timed_text(resp.text)
+            segments = _parse_timed_text(text)
     except (requests.RequestException, ValueError) as e:
         logger.info("yt-dlp 字幕下载/解析失败（回退 ASR）: %s", str(e)[:160])
         return None

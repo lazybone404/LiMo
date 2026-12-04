@@ -3,6 +3,7 @@
 不发网络请求；只钉纯函数。真实兜底路径由「B站专用接口失败 → yt-dlp」的
 手工验收覆盖（番剧 ep / 被 PO Token 拦的油管）。
 """
+from app.adapters import ytdlp_subtitle as yt
 from app.adapters.ytdlp_subtitle import _parse_json3, _parse_timed_text, _pick_track
 
 
@@ -56,3 +57,48 @@ def test_parse_json3():
     out = _parse_json3(data)
     assert out[0] == {"start": 1.0, "end": 2.5, "text": "你好"}
     assert out[1]["text"] == "世界"
+
+
+def test_manual_pool_any_language_beats_auto_pool():
+    info = {
+        "subtitles": {"de": [{"ext": "vtt", "url": "https://x/de.vtt"}]},
+        "automatic_captions": {"en": [{"ext": "vtt", "url": "https://x/en.vtt"}]},
+    }
+    assert _pick_track(info) == ("de", "vtt", "https://x/de.vtt")
+
+
+def test_numeric_content_is_kept():
+    srt = """1
+00:00:01,000 --> 00:00:02,000
+2024
+"""
+    assert _parse_timed_text(srt)[0]["text"] == "2024"
+
+
+def test_fetch_decodes_utf8_vtt(monkeypatch):
+    # resp.text 在 text/vtt 无 charset 时是 latin-1；必须用 content 解 UTF-8
+    vtt = """WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+你好世界
+"""
+
+    class FakeResp:
+        content = vtt.encode("utf-8")
+        def raise_for_status(self): pass
+
+    class FakeYDL:
+        def __init__(self, opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def extract_info(self, url, download=False):
+            return {"title": "t", "thumbnail": "", "uploader": "",
+                    "subtitles": {"zh": [{"ext": "vtt", "url": "https://x/zh.vtt"}]}}
+
+    import types
+    fake_mod = types.SimpleNamespace(YoutubeDL=FakeYDL)
+    monkeypatch.setitem(__import__("sys").modules, "yt_dlp", fake_mod)
+    monkeypatch.setattr(yt.requests, "get", lambda *a, **k: FakeResp())
+    out = yt.fetch_subtitles("https://www.youtube.com/watch?v=abcdefghijk", {})
+    assert out is not None
+    assert out["segments"][0]["text"] == "你好世界"

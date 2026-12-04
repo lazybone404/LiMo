@@ -154,9 +154,11 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
     try:
         if kind in ("ep", "ss"):
             # 番剧走 PGC 接口（注意：**没有 `/x/` 前缀**，加到 x/ 下会 404）
+            # ⚠️ 参数名不能按 kind 拼：`ss` 对应的是 `season_id`，不是 `ss_id`
             season = _get_json(
                 "https://api.bilibili.com/pgc/view/web/season",
-                params={f"{kind}_id": ident}, headers=headers, timeout=10,
+                params={"season_id" if kind == "ss" else "ep_id": ident},
+                headers=headers, timeout=10,
             )
             result = season.get("result") or {}
             episodes = result.get("episodes") or []

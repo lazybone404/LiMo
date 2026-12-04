@@ -192,6 +192,7 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
       ctrlRef.current?.abort()
     })
     let result: BatchImportResult = { done: 0, duplicate: 0, failed: 0, skipped: 0 }
+    try {
     /** 第一篇真正新入库、且不是待转录的文档，用于完成后切换视图。 */
     let firstNewId = ''
     let firstNewPending = false
@@ -295,14 +296,17 @@ export function useBatchImport({ probeOpts, preOcr }: BatchImportOptions) {
       }
     }
 
-    unregisterBatchRun(runKey)
-    setPhase('done')
     if (firstNewId) {
       const s = useStore.getState()
       s.selectDoc(firstNewId)
       if (!firstNewPending) s.setActiveView('transcript')
     }
     useStore.getState().addToast(summaryText(result), result.failed > 0 ? 'error' : 'success')
+  } finally {
+    // 与批量转录同一条纪律：登记必须无条件注销，`phase` 也无条件收尾。
+    unregisterBatchRun(runKey)
+    setPhase('done')
+  }
   }, [patch, preOcr, runOne, setProcessing, failTask])
 
   /** 取消：置标志、中断当前请求、剩余项标为已跳过。对话框保留，用户能看到结果。 */
