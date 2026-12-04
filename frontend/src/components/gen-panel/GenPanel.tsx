@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useStore } from '../../store'
 import { submitTask, pendingCount, MAX_CONCURRENT } from '../../lib/task-queue'
-import { streamGenerate, getMarkdown, listEnabledModels, listProviders, ingestURL, ingestText, ingestFile, processImage, saveEngineBindings, getErrorMessage, type EnabledModel, type Provider, type IngestErrorInfo } from '../../api/client'
+import { streamGenerate, getMarkdown, listEnabledModels, listProviders, ingestURL, ingestText, ingestFile, processImage, saveEngineBindings, ensureFolderPath, getErrorMessage, type EnabledModel, type Provider, type IngestErrorInfo } from '../../api/client'
 import { registerAbort, unregisterAbort } from '../../api/taskManager'
 import { cancelTask } from '../../api/taskManager'
 import { isJobActive } from '../../store/jobsSlice'
@@ -13,8 +13,12 @@ import { buildGenOptions, pickFormats, supportsCapability } from './genOptions'
 import { EngineSelect, type EngineOption } from './EngineSelect'
 import { ImportSection, type ImportError } from './ImportSection'
 import { BatchImportDialog } from './BatchImportDialog'
+import { SourceListDialog, type ListImportOptions } from './SourceListDialog'
 import { useBatchImport } from './useBatchImport'
 import { planBatchUrls } from './batchImport'
+import { ingestOneUrl } from '../../lib/ingest-one'
+import { batchTranscripts } from '../../api/transcripts'
+import type { SourceItem } from '../../api/sources'
 import { GenerateOptions } from './GenerateOptions'
 import { ImageModeCards } from './ImageModeCards'
 import { EpubInterpretPanel } from '../preview/EpubInterpretPanel'
@@ -173,6 +177,7 @@ export function GenPanel() {
 
   // 批量导入：`start()` 只识别文件并打开确认对话框，用户按「开始导入」后才逐个发请求。
   const batchImport = useBatchImport({ probeOpts, preOcr })
+  const [listDialogOpen, setListDialogOpen] = useState(false)
 
   // ── 引擎配置 ──
   const setCapabilities = useStore(s => s.setCapabilities)
@@ -473,6 +478,74 @@ export function GenPanel() {
     })
   }
 
+    /**
+   * 清单导入的执行体：整批占一个导入槽（`submitTask('import', …)`），逐条 ingestURL，
+   * 收尾再建夹 / 移动 / 打标签。后两步失败**不改变导入结论**，只弹 warning。
+   */
+  const handleListImport = (items: SourceItem[], opts: ListImportOptions) => {
+    setListDialogOpen(false)
+    const batchTitle = `清单导入：${items.length} 篇`
+    const run = async () => {
+      const taskKey = `__import__list${importSeqRef.current++}__import`
+      const ctrl = new AbortController()
+      registerAbort(taskKey, ctrl)
+      activeImportKeyRef.current = taskKey
+      setProcessing(taskKey, { kind: 'import', title: batchTitle })
+      const newIds: string[] = []
+      const dupIds: string[] = []
+      let failed = 0
+      try {
+        for (let i = 0; i < items.length; i++) {
+          if (ctrl.signal.aborted) break
+          setProcessing(taskKey, { kind: 'import', title: `清单导入 ${i + 1}/${items.length}` })
+          const out = await ingestOneUrl(items[i].url, probeOpts, ctrl.signal)
+          if (out.type === 'aborted') break
+          if (out.type === 'error') { failed++; continue }
+          const doc = out.doc
+          const isDup = doc.status === 'duplicate_url' || doc.status === 'duplicate_content'
+          if (!useStore.getState().docs.find(d => d.id === doc.id)) {
+            addDoc(optimisticDoc(doc, doc.sourceType || 'video'))
+          }
+          if (isDup) dupIds.push(doc.id)
+          else newIds.push(doc.id)
+        }
+
+        const folderPath = opts.folder.trim()
+        if (folderPath && (newIds.length > 0 || (opts.moveExisting && dupIds.length > 0))) {
+          try {
+            const folder = await ensureFolderPath(folderPath)
+            const moveIds = opts.moveExisting ? [...newIds, ...dupIds] : newIds
+            if (moveIds.length) {
+              const r = await batchTranscripts({ action: 'move', ids: moveIds, folderId: folder.id })
+              if (r.failed?.length) addToast(`${r.failed.length} 篇移动到文件夹失败`, 'info')
+            }
+          } catch (e) {
+            addToast(`建文件夹或移动失败：${getErrorMessage(e)}`, 'info')
+          }
+        }
+        if (opts.tags.length && newIds.length) {
+          try {
+            const r = await batchTranscripts({ action: 'tag', ids: newIds, tags: opts.tags, tagMode: 'add' })
+            if (r.failed?.length) addToast(`${r.failed.length} 篇打标签失败`, 'info')
+          } catch (e) {
+            addToast(`打标签失败：${getErrorMessage(e)}`, 'info')
+          }
+        }
+
+        const parts = [`成功 ${newIds.length} 篇`]
+        if (dupIds.length) parts.push(`已存在 ${dupIds.length} 篇`)
+        if (failed) parts.push(`失败 ${failed} 篇`)
+        addToast(`清单导入完成：${parts.join('，')}`, failed ? 'error' : 'success')
+      } finally {
+        unregisterAbort(taskKey)
+        setProcessing(taskKey, null)
+        if (activeImportKeyRef.current === taskKey) activeImportKeyRef.current = null
+      }
+    }
+    submitTask('import', batchTitle, () => { void run() })
+  }
+
+
   const handleImport = () => {
     // 多行链接 → 批量确认对话框（零请求）。判据是「非空行 ≥ 2」，恰好一行时
     // 继续走原来的单条导入，行为逐字不变。
@@ -724,7 +797,7 @@ export function GenPanel() {
     }
     // ⚠️ 从这一行起才是「真正开跑」。包成闭包是为了排队：出队时用的仍是**提交那一刻**
     // 捕获的文档与选项，不受用户中途切换文档影响（存参数再重读状态会跑到别的文档上）。
-    const startGenerate = () => {
+  const startGenerate = () => {
     const capturedId = currentDocId
     const taskKey = capturedId + '__generate'
     const signal = createAbort(taskKey)
@@ -1093,6 +1166,7 @@ export function GenPanel() {
             isImageType={inputType === 'image'}
             preOcr={preOcr} setPreOcr={setPreOcr}
             onBatchFiles={batchImport.start}
+            onOpenSourceList={() => setListDialogOpen(true)}
           />
         )}
 
@@ -1275,6 +1349,12 @@ export function GenPanel() {
           </>
         )}
       </div>
+
+      <SourceListDialog
+        open={listDialogOpen}
+        onClose={() => setListDialogOpen(false)}
+        onImport={handleListImport}
+      />
 
       {/* 批量导入对话框。Portal 到 body，故放在面板 JSX 里的位置不影响显示。 */}
       {batchImport.items && (

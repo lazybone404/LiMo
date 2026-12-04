@@ -341,7 +341,7 @@ git config core.hooksPath .githooks
 ### 门禁（提交前跑这个）
 
 ```bash
-bash scripts/check-all            # 全部六项（后端 64s / 1972 用例，前端 24s / 1712 用例，2026-12-04 实测）
+bash scripts/check-all            # 全部六项（后端 64s / 1972 用例，前端 24s / 1718 用例，2026-12-04 实测）
 bash scripts/check-all frontend   # 只改前端时（tsc + lint + vitest）
 bash scripts/check-all backend    # 只改后端时（pytest）
 bash scripts/check-all cli        # 只改 limo_cli / QueryService 时（16 项契约）
@@ -404,7 +404,7 @@ python tests/test_e2e_smoke.py       # 端到端冒烟（36 断言，需后端�
 ```bash
 cd frontend
 npm run dev       # 开发服务器，端口 5173，API 代理 → 127.0.0.1:7413
-npm test          # vitest（121 文件 / 1712 用例，2026-11-24 实测 24s）
+npm test          # vitest（123 文件 / 1718 用例，2026-11-24 实测 24s）
 npm run build     # 类型检查 + 生产构建
 npm run lint      # oxlint
 ```

@@ -135,6 +135,20 @@ transcript × N ──→ POST /api/synthesis/stream ──→ 新的 composite 
 - **上限 50 个，先截断再识别**：超出的文件连条目都不生成，对话框顶部说明「另有 N 个未加入清单」。生成一屏「其实不会导入」的行比一句提示更难读。
 - **每个文件一个 `taskKey`**（`__import__N__import`，`__import__` 前缀在 `taskManager` 里进独立 Map 不互相 abort），失败只标红这一项。
 
+#### 多行链接（2026-12-04）
+
+网页/视频标签的输入框是 textarea（1 行高、随内容长高，Shift+Enter 换行），粘贴多行时按行拆：`planBatchUrls` 拆分、去空行、按原始文本去重、上限复用 `BATCH_MAX_FILES`；不以 http(s) 开头的行标「不是链接」但仍留在清单里。`BatchCandidate` 扩成 `file | url` 联合，`useBatchImport.runOne` 对 url 走 `ingestURL`，其余（取消、`duplicate_url`、失败）与文件路径同源。判据是非空行 ≥ 2，恰好一行时行为逐字不变。
+
+#### 清单来源插件（2026-12-04）
+
+按来源批量找内容（如某个 UP 主的全部投稿），由第三方 `SourcePlugin` 提供清单，主程序只做「抓取 → 预览 → 入库」。契约与 NDJSON 协议见 [plugins.md](plugins.md) 的「清单来源插件」。
+
+- **抓取接口是 SSE**（`POST /api/sources/{name}/list`）：后端把插件的 NDJSON 逐行转发，每条 item 用 `store.find_by_url` 补 `imported`（前端不自建 URL 索引）。客户端断开 → 适配器写 cancel_file → 宽限 3 秒 → kill；插件在每页之间检查该文件。
+- **清单落盘是真相**：`{库}/cache/source-lists/<来源>-<输入哈希>.json`，抓取中每页写一次（tmp + `os.replace`），`complete` 在 done 时置真。最近清单列表读这些文件；7 天没打开的顺带清理。`imported` 不写进文件，打开时实时补，删了文档标记会自动变回「未导入」。
+- **续跑**：`resume.cursor` 对主程序不透明；续跑时后端先接回旧条目再追加，并按 URL 去重（插件可能重发边界条目）。失败留下的 `items=[] / complete=false` 文件不算缓存命中，否则「再试一次」永远回放空列表。
+- **前端运行器在模块级**（`lib/source-list-runner.ts`）：关掉对话框不停止，重新打开从运行器读回进度；页面刷新后从服务端清单文件恢复，localStorage 不存整份清单。
+- **入库是后置三步**：逐条 `ingestURL` → `ensure-path` 建夹（全重复且没勾「移动已存在」时不建）→ 批量移动 → 只给新文档批量打标签。后两步失败不改变导入结论，只弹 warning。整批通过 `submitTask('import', …)` 占 **1 个**导入槽，任务面板一条、标题随进度写成「清单导入 i/N」。
+
 ### 生成与处理
 - **双产物并行**：非流式端点走 `generate_both()`（`asyncio.gather`）；流式端点（`/generate/{id}/stream`）用 `_run_product` 协程 ×2 + `asyncio.Queue` 汇合事件（chunk 交错到达 SSE 顺序安全）+ `asyncio.gather` 收拢。⚠️ **gather 返回顺序 = 任务创建顺序，解包变量名必须同序**（曾解包反了 → notes/polished 内容互换写进对方文件）。source_type 派发 prompt（视频/网页→通用，PDF/Document→文档 prompt，Excel→分析报告+数据摘要）
 - **成稿检查与定点修订（2026-11-18，只作用于 notes）**：生成完之后再走一步，把机械文风问题修掉。流程是「本地扫候选 → 一次模型判断与改写 → 按原句逐字替换 → 本地复检」，**有界两轮**，没有候选时一次调用都不发。

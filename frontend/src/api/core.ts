@@ -296,10 +296,22 @@ export interface TriggerPolicyOption {
   hint: string
 }
 
+/** 清单来源插件（后端 `enumerate_sources()` 下发；`/api/sources` 是同一份） */
+export interface SourcePluginInfo {
+  name: string
+  displayName: string
+  userDesc: string
+  inputHint: string
+  ready: boolean
+  precheckReason: string
+}
+
 export interface Capabilities {
   adapters: string[]
   engines: Record<string, Record<string, { supported_modes: string[] }>>
   engineProviders: Record<string, EngineProviderInfo>
+  /** 已加载的来源插件；为空时导入区不显示「从清单导入」入口 */
+  sourcePlugins: SourcePluginInfo[]
   engineOptions: Record<string, EngineOption[]>
   engineBindings: Record<string, number | null>
   styles: string[]

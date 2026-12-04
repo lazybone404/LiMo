@@ -1,5 +1,5 @@
 import { useMemo, useState, useCallback } from 'react'
-import { Plus, Link, FileText, Image, Upload, Loader2, X, Film, Paperclip, KeyRound } from 'lucide-react'
+import { Plus, Link, FileText, Image, Upload, Loader2, X, Film, Paperclip, KeyRound, List } from 'lucide-react'
 import { EngineSelect, type EngineOption } from './EngineSelect'
 import { getSubScenario, DROP_ACCEPT, INPUT_TYPE_LABELS, IMPORTING_LABELS } from './constants'
 import { planBatchUrls } from './batchImport'
@@ -53,6 +53,8 @@ interface Props {
    * 每个文件的类型、在对话框里给用户确认，与「选好一个文件再点导入」是两种交互。
    */
   onBatchFiles: (files: File[]) => void
+  /** 打开「从清单导入」对话框；仅在 capabilities 里有来源插件时渲染入口 */
+  onOpenSourceList: () => void
 }
 
 export function ImportSection(props: Props) {
@@ -122,6 +124,7 @@ export function ImportSection(props: Props) {
 
   // 动态文件子类型：从 capabilities 获取
   const caps = useStore(s => s.capabilities)
+  const sourcePlugins = caps?.sourcePlugins || []
   const fileTypes = useMemo(() => {
     return Object.keys(caps?.fileTypeMap || {})
   }, [caps])
@@ -444,5 +447,23 @@ export function ImportSection(props: Props) {
           : '导入'}
       </button>
     </div>
+
+    {/* 按来源批量导入 —— 与五个类型标签并列的第二条路，不在任何标签的内容区里。
+        来源可能产出视频 / 文章 / 音频，绑到任一标签下都会让别的来源「点错地方」。 */}
+    {sourcePlugins.length > 0 && (
+      <>
+        <div className="flex items-center gap-2 px-1">
+          <div className="flex-1 h-px bg-border-default" />
+          <span className="text-[10px] text-disabled">或</span>
+          <div className="flex-1 h-px bg-border-default" />
+        </div>
+        <button data-open-source-list onClick={p.onOpenSourceList}
+          className="w-full py-1.5 px-3 rounded-lg border border-dashed border-border-default text-[11px] text-muted hover:border-accent hover:text-accent hover:bg-accent/5 transition-colors flex items-center justify-center gap-1.5">
+          <List size={12} />
+          从清单导入
+          <span className="text-[10px] text-disabled">按来源批量</span>
+        </button>
+      </>
+    )}
   </>
 }
