@@ -204,7 +204,7 @@ export function SettingsPage({ onBack, initialTab = 'model' }: {
     {
       key: 'bilibili', label: 'B站', configured: cookieConfigured.bilibili,
       value: bilibiliCookie, setValue: setBilibiliCookie,
-      hint: '浏览器 F12 → Application → Cookies → bilibili.com → 全选复制',
+      hint: '可粘贴标准 Cookie 头、浏览器 F12 → Application → Cookies 的表格、JSON 导出或 cURL；格式会自动识别',
       placeholder: 'buvid3=xxx; bili_jct=xxx; DedeUserID=xxx; SESSDATA=xxx',
     },
     {

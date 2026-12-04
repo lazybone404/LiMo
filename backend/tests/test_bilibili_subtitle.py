@@ -141,3 +141,37 @@ def test_b23_short_link_gets_bilibili_cookie(monkeypatch):
     _inject_cookies(a, PipelineInput(type=InputType.URL, url="https://b23.tv/abc"),
                     {"auth": {"bilibili": "SESSDATA=abc"}})
     assert a.cookies == "SESSDATA=abc"
+
+
+def test_devtools_table_is_converted_to_header():
+    # 设置页提示用户复制的就是 DevTools 表格；此前 B 站分支直接当 header 用，
+    # 下游判成「没有 SESSDATA」。
+    from app.routers.ingest import _inject_cookies
+    from app.core.types import InputType, PipelineInput
+
+    class Adapter:
+        name = "video"
+        cookies = ""
+
+    table = ("Name\tValue\tDomain\tPath\n"
+             "SESSDATA\tabc%2C1\t.bilibili.com\t/\n"
+             "bili_jct\txx\t.bilibili.com\t/")
+    a = Adapter()
+    _inject_cookies(a, PipelineInput(type=InputType.URL, url="https://www.bilibili.com/video/BV1xx"),
+                    {"auth": {"bilibili": table}})
+    assert "SESSDATA=abc%2C1" in a.cookies
+    assert "bili_jct=xx" in a.cookies
+
+
+def test_bare_sessdata_value_gets_key():
+    from app.routers.ingest import _inject_cookies
+    from app.core.types import InputType, PipelineInput
+
+    class Adapter:
+        name = "video"
+        cookies = ""
+
+    a = Adapter()
+    _inject_cookies(a, PipelineInput(type=InputType.URL, url="https://www.bilibili.com/video/BV1xx"),
+                    {"auth": {"bilibili": "abc%2C123"}})
+    assert a.cookies == "SESSDATA=abc%2C123"

@@ -441,6 +441,7 @@ def _inject_cookies(adapter: object, inp: PipelineInput, config: dict) -> None:
     if adapter.name != "video" or not hasattr(adapter, 'cookies'):
         return
     auth = config.get("auth", {})
+    from app.core.cookie_parser import auto_parse
     # ⚠️ 主机名判据与 `VideoAdapter.adapt()` 的**字幕路由同源**（同一组常量 +
     # 同一个 `_host_in`）。此前这里用 `"bilibili" in url` 的子串判断 ——
     # `b23.tv` 短链因此注入不到 Cookie，而适配器认它、会去拉字幕，结果匿名
@@ -452,15 +453,35 @@ def _inject_cookies(adapter: object, inp: PipelineInput, config: dict) -> None:
     bili_cookie = auth.get("bilibili", "")
     youtube_cookie = auth.get("youtube", "")
     douyin_cookie = auth.get("douyin", "")
+
+    def _as_header(raw: str) -> str:
+        """任意格式（标准头 / Chrome 表格 / Netscape）→ `k=v; k=v`。
+
+        ⚠️ 设置页的提示是让用户从 DevTools 的 Cookies 表格**全选复制**，
+        那是 tab 分隔的多列文本，不是 `k=v`。直接当 header 用会让下游判成
+        「没有 SESSDATA」——三个平台里此前只有抖音做了这一步。
+        """
+        raw = (raw or "").strip().strip("'\"").strip()
+        if not raw:
+            return ""
+        parsed = auto_parse(raw).get("cookies") or {}
+        if parsed:
+            return "; ".join(f"{k}={v}" for k, v in parsed.items())
+        return raw
+
     if _host_in(url, BILIBILI_SUBTITLE_DOMAINS) and bili_cookie:
-        adapter.cookies = bili_cookie.strip().strip("'\"").strip()
-        log.info("注入 B站 Cookie", domain="bilibili")
+        header = _as_header(bili_cookie)
+        # 只粘了 SESSDATA 的值、没带键名：按 B站 的主凭据处理
+        if header and "=" not in header and "\t" not in header:
+            header = "SESSDATA=" + header
+        adapter.cookies = header
+        log.info("注入 B站 Cookie", configured=bool(header),
+                 has_sessdata="SESSDATA=" in header)
     elif _host_in(url, YOUTUBE_DOMAINS) and youtube_cookie:
-        adapter.cookies = youtube_cookie
-        log.info("注入 YouTube Cookie", domain="youtube")
+        adapter.cookies = _as_header(youtube_cookie)
+        log.info("注入 YouTube Cookie", configured=bool(adapter.cookies))
     elif _host_in(url, DOUYIN_DOMAINS) and douyin_cookie:
         # 兼容多种格式：直接粘贴的 key=value、Chrome 表格、Netscape
-        from app.core.cookie_parser import auto_parse
         parsed = auto_parse(douyin_cookie)
         if parsed.get("cookies"):
             # 转为 HTTP Cookie header 格式: key=value; key=value
