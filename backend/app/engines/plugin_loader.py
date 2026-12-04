@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from app.core.registry import EngineRegistry
 from app.core.protocols import Engine
@@ -255,6 +255,43 @@ class RerankPlugin(EnginePlugin):
         3. 允许返回子集（前 k 条），尾部由调用方补齐。
         """
         raise NotImplementedError
+
+
+class SourcePlugin(EnginePlugin):
+    """清单来源插件基类 —— **一段原文（链接 / UID / 文本）→ 一串可导入的条目**。
+
+    与三族引擎的区别在生命周期：引擎是「一个文件 → 一段文本」或常驻打分进程，
+    这一类是**一次抓取一个子进程**，结果边跑边出（进度 + 条目），最长可能跑几十分钟。
+
+    ## 协议：stdin 一行 JSON，stdout 走 NDJSON
+
+    ```
+    stdin  {"input": "...", "limit": 2000, "resume": {"cursor": "8"}, "config": {...}}
+    stdout {"type": "meta", "title": "UP 名", "folder": "UP 名"}
+           {"type": "item", "url": "https://...", "title": "...",
+            "extra": {"duration": 754, "published": "2026-11-09", "collection": "科技体验"}}
+           {"type": "progress", "fetched": 500, "total": 822, "cursor": "10"}
+           {"type": "error", "code": "blocked", "message": "412 ..."}
+           {"type": "done"}
+    ```
+
+    ⚠️ **进程外强制**：抓取要联网、要等分钟级，进程内跑会拖住主进程；`trusted=true`
+    对这一族不生效（`init_plugins` 直接拒绝非 external 的 source 插件）。
+
+    ⚠️ **错误码只有四个**（`invalid_input` / `auth_required` / `blocked` / `failed`）：
+    前端按码给不同的下一步（改输入 / 去填凭据 / 稍后续跑 / 看原文），文案在插件侧
+    写清楚，主程序不猜平台语义。
+    """
+
+    #: 覆盖父类的 `doc` —— 注册表按它分派到 `_PluginSourceAdapter`，**不**进 EngineRegistry。
+    category = "source"
+    namespace = "source"
+
+    #: 给用户看的输入提示（如「空间链接或 UID」），显示在对话框的输入框占位符里。
+    input_hint = ""
+
+    #: 抓清单是长任务，默认 30 分钟；引擎插件的 300 秒不够翻几百页。
+    timeout = 1800
 
 
 # ── 加载门控 ──
@@ -590,6 +627,161 @@ def _noise_hint(noise: list[str], limit: int = 3) -> str:
     shown = " | ".join(repr(line[:80]) for line in noise[-limit:])
     more = f"共 {len(noise)} 行，" if len(noise) > limit else ""
     return f"{more}最后几行：{shown}"
+
+
+class SourcePluginError(RuntimeError):
+    """来源插件执行失败。route 原样翻成 `failed` 事件，不做二次解释。"""
+
+
+_SOURCE_EVENT_TYPES = frozenset({"meta", "item", "progress", "error", "done"})
+
+
+class _PluginSourceAdapter(_PluginEngineAdapter):
+    """SourcePlugin 适配器 —— Popen + stdin 一行 JSON + stdout 逐行 NDJSON。
+
+    继承 `_PluginEngineAdapter` 只为复用**元数据装配**与 `_resolve_command` /
+    `_plugin_env`；`execute()` 被覆盖成显式错误 —— 这一族不吃文件。
+
+    ⚠️ **读循环必须可中断**：插件翻页之间可能几十秒没有输出，只靠 `readline` 自己
+    发现 `stop_event` 是等不到的。取消由监视线程写 cancel_file、宽限 3 秒后 kill
+    （与引擎侧同一套协议），读循环在 stdout 关闭后自然结束。
+
+    ⚠️ **stderr 必须持续 drain**：插件把每页日志写 stderr 而父进程不读，管道写满
+    64KB 后子进程会阻塞在日志输出上，表现为「抓取卡住」、没有任何报错。
+    """
+
+    KIND = "来源插件"
+
+    def __init__(self, plugin: EnginePlugin, plugin_dir: Path,
+                 source_file: Path | None = None):
+        super().__init__(plugin, plugin_dir, source_file)
+        # ⚠️ 不在这里强改 `_exec_mode`：`init_plugins` 正是靠它判断
+        # 「source 必须 external」。这里写死 external 会把「无 command + trusted」
+        # 的非法声明放过去，而那一族跑起来会拖住主进程。
+
+    def execute(self, file_path: str, **kwargs):
+        raise RuntimeError(f"来源插件 {self.name} 不接受文件，请调用 stream()")
+
+    def stream(self, input_text: str, *, limit: int = 0,
+               resume: dict | None = None,
+               stop_event: threading.Event | None = None) -> Iterator[dict]:
+        """逐条产出插件事件（dict）。生成器结束 / 消费者 close 时负责收尾进程。"""
+        cmd = _resolve_command(self._plugin, self._plugin_dir)
+        # cancel_file 用绝对路径（子进程 cwd 与主程序不同）。
+        # ⚠️ **必须放进 stdin**：引擎侧只把路径当作主进程与插件的私下约定，插件
+        # 不读它就无法在两页之间及时退出，只能等 3 秒宽限后被 kill。
+        cancel_file = os.path.join(
+            tempfile.gettempdir(),
+            f"limo_src_cancel_{os.getpid()}_{threading.get_ident()}.flag",
+        )
+        try:
+            Path(cancel_file).unlink()
+        except OSError:
+            pass
+        payload = {
+            "input": input_text,
+            "limit": int(limit or 0),
+            "resume": resume or {},
+            "config": self.plugin_config,
+            "cancel_file": cancel_file,
+        }
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            cwd=str(self._plugin_dir),
+            env=_plugin_env(),
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+
+        # stderr 只留尾部 20 行给失败文案；不逐行打日志（抓几百页时会刷屏）
+        tail: list[str] = []
+
+        def _drain_stderr():
+            assert proc.stderr is not None
+            for line in proc.stderr:
+                tail.append(line.rstrip())
+                if len(tail) > 20:
+                    tail.pop(0)
+
+        threading.Thread(target=_drain_stderr, daemon=True).start()
+
+        done = threading.Event()
+
+        def _monitor_cancel():
+            while not done.is_set():
+                if stop_event is not None and stop_event.is_set():
+                    try:
+                        Path(cancel_file).write_text("cancel", encoding="utf-8")
+                    except OSError:
+                        pass
+                    time.sleep(3)
+                    if proc.poll() is None:
+                        proc.kill()
+                    return
+                time.sleep(0.2)
+
+        threading.Thread(target=_monitor_cancel, daemon=True).start()
+
+        try:
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            proc.stdin.close()
+
+            for raw in proc.stdout:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    evt = json.loads(line)
+                except json.JSONDecodeError as e:
+                    raise SourcePluginError(
+                        f"{self.name} 输出了非 JSON 行：{line[:120]}"
+                    ) from e
+                if not isinstance(evt, dict) or evt.get("type") not in _SOURCE_EVENT_TYPES:
+                    raise SourcePluginError(
+                        f"{self.name} 输出了未知事件：{line[:120]}"
+                    )
+                # 用户点了停止之后：新条目不再进列表（他刚说了不要），但
+                # `progress` / `done` 仍要转出去 —— 插件在退出前写的 cursor 是
+                # 下次续跑的唯一依据，丢掉它等于「停止一次，下次从头再来」。
+                if (stop_event is not None and stop_event.is_set()
+                        and evt["type"] == "item"):
+                    continue
+                yield evt
+                # `error` 是终止事件：插件可能还活着，但后面的事件不再有意义
+                if evt["type"] in ("done", "error"):
+                    break
+        finally:
+            done.set()
+            try:
+                Path(cancel_file).unlink()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                if stop_event is not None and stop_event.is_set():
+                    proc.kill()
+                else:
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+
+        stopped = stop_event is not None and stop_event.is_set()
+        if not stopped and proc.returncode not in (0, None):
+            detail = " | ".join(tail[-5:])[:400]
+            raise SourcePluginError(
+                f"{self.name} 退出码 {proc.returncode}"
+                + (f"：{detail}" if detail else "")
+            )
 
 
 class _PluginResidentAdapter(_PluginEngineAdapter):
@@ -1225,6 +1417,10 @@ class _PluginRerankAdapter(_PluginResidentAdapter):
 #   loaded  — 是否已注册进 EngineRegistry（仅启动时决定；enabled != loaded → 待重启生效）
 PLUGIN_REGISTRY: dict[str, dict] = {}
 
+#: 已加载的**清单来源**插件：name → `_PluginSourceAdapter`。
+#: 它们不进 `EngineRegistry`（「来源」不是模型能力分类），由 `sources` 路由直接读。
+SOURCE_REGISTRY: dict[str, "_PluginSourceAdapter"] = {}
+
 
 # ── 加载入口 ──
 
@@ -1233,7 +1429,9 @@ PLUGIN_REGISTRY: dict[str, dict] = {}
 #: 声明类继承的是哪一族。两处各抄一份名单的失效形态不同但同样静默 ——
 #: 排除名单漏了 = 多一个 `name=""` 的幽灵条目；识别集合漏了 = 「那一族插件被
 #: 禁用后仍然加载」（peek 解析不出 name → 退回先执行再判）。
-_PLUGIN_BASE_CLASSES: tuple[type, ...] = (EnginePlugin, EmbeddingPlugin, RerankPlugin)
+_PLUGIN_BASE_CLASSES: tuple[type, ...] = (
+    EnginePlugin, EmbeddingPlugin, RerankPlugin, SourcePlugin,
+)
 
 #: 基类**名字**（AST 层只有名字）。由 `_PLUGIN_BASE_CLASSES` 派生，不手写。
 _PLUGIN_BASES: frozenset[str] = frozenset(c.__name__ for c in _PLUGIN_BASE_CLASSES)
@@ -1244,17 +1442,22 @@ _PLUGIN_BASES: frozenset[str] = frozenset(c.__name__ for c in _PLUGIN_BASE_CLASS
 _BASE_DEFAULT_CATEGORY: dict[str, str] = {
     "EmbeddingPlugin": "embedding",
     "RerankPlugin": "rerank",
+    "SourcePlugin": "source",
 }
 
-#: `category` → 常驻子进程适配器。**不在这张表里的 category 一律走
+#: `category` → 适配器类。**不在这张表里的 category 一律走
 #: `_PluginEngineAdapter`（doc 契约：`execute(file_path)`）**。
 #:
 #: ⚠️ 新增一族时这里和 `_PLUGIN_BASE_CLASSES` 必须**同批**改。只加基类不加这一条，
 #: 用户把模板拷进 `{data_dir}/plugins/` 的那一刻它被以 doc 契约**静默注册成功**
 #: （形状合法、零报错），而每次调用都在要求一个它永远不会收到的文件路径。
+#:
+#: （2026-12-04：source 加入后这张表不再只装「常驻子进程」，故改名注释而不改名 ——
+#: 它一直是「按 category 选适配器」的唯一分派点。）
 _RESIDENT_ADAPTERS: dict[str, type] = {
     "embedding": _PluginEmbeddingAdapter,
     "rerank": _PluginRerankAdapter,
+    "source": _PluginSourceAdapter,
 }
 
 
@@ -1417,6 +1620,25 @@ def init_plugins(config: dict):
                     # 默认值，而 UI 上那条 config 明明还在）。键缺失 = 用户没配过 = 空 dict。
                     adapter.plugin_config = dict(plugin_configs.get(instance.name) or {})
 
+                    # 来源插件强制进程外：抓取要联网、要等分钟级，进程内会拖住主进程。
+                    # trusted=true 对这一族不生效（不是「不信任」，是它的生命周期不同）。
+                    if instance.category == "source" and adapter._exec_mode != "external":
+                        PLUGIN_REGISTRY[instance.name] = {
+                            "adapter": adapter,
+                            "meta": instance,
+                            "path": str(py_file),
+                            "source": "user",
+                            "category": instance.category,
+                            "enabled": False,
+                            "loaded": False,
+                            "reason": "source-requires-external",
+                        }
+                        logger.warning(
+                            "Plugin %s rejected: 来源插件必须声明 command（进程外）",
+                            instance.name,
+                        )
+                        continue
+
                     # 门控：无 command 且未 trusted → 拒绝（登记但不注册）
                     if adapter._exec_mode is None:
                         PLUGIN_REGISTRY[instance.name] = {
@@ -1445,7 +1667,13 @@ def init_plugins(config: dict):
                         "loaded": enabled,
                     }
                     if enabled:
-                        EngineRegistry.register(instance.category, instance.name, adapter)
+                        # 来源插件不进 EngineRegistry：那张表按模型能力分类（doc/ocr/asr/
+                        # embedding/rerank），塞一个 source 进去会让模型绑定页多出空分类，
+                        # 且 `EngineRegistry.get("source", ...)` 没有消费方。
+                        if instance.category == "source":
+                            SOURCE_REGISTRY[instance.name] = adapter
+                        else:
+                            EngineRegistry.register(instance.category, instance.name, adapter)
                         logger.info(
                             "Plugin loaded: %s/%s (%s) [%s]",
                             instance.category,
@@ -1699,6 +1927,29 @@ def set_plugin_enabled(name: str, enabled: bool) -> None:
         entry["enabled"] = bool(enabled)
 
 
+def enumerate_sources() -> list[dict]:
+    """已加载来源插件的对外信息 —— capabilities 与 `/api/sources` **共用这一份**。
+
+    ⚠️ 两份各拼一遍的失效形态是「设置页说就绪、导入面板说不可用」：`precheck`
+    在两侧各调一次，而其中一份忘了把异常兜成原因。
+    """
+    out: list[dict] = []
+    for name, adapter in SOURCE_REGISTRY.items():
+        try:
+            reason = adapter.precheck() or ""
+        except Exception as e:  # noqa: BLE001 —— 第三方代码，什么异常都可能有
+            reason = f"插件自检失败：{type(e).__name__}: {e}"
+        out.append({
+            "name": name,
+            "displayName": getattr(adapter, "display_name", "") or name,
+            "userDesc": getattr(adapter, "user_desc", "") or "",
+            "inputHint": getattr(adapter._plugin, "input_hint", "") or "",
+            "ready": not reason,
+            "precheckReason": reason,
+        })
+    return out
+
+
 def enumerate_plugins() -> list[dict]:
     """枚举所有已发现插件（含门控拒绝/禁用的），按 name 排序。
 
@@ -1715,7 +1966,9 @@ def enumerate_plugins() -> list[dict]:
         if adapter is None:
             result.append({
                 "name": name,
-                "namespace": "engine",
+                # 没有实例时 namespace 按 category 反推：source 写死成 engine 会让
+                # 设置页的「待重启」条目跳到错误分组
+                "namespace": "source" if entry.get("category") == "source" else "engine",
                 "category": entry.get("category", ""),
                 "displayName": name,
                 "userDesc": "",

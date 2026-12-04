@@ -23,7 +23,7 @@ function defaultForType(t: string): unknown {
   return ''
 }
 
-/** config_schema 简版表单（string→text / int|number→number / bool→checkbox / select→下拉 / textarea→多行） */
+/** config_schema 简版表单（string→text / password→密码框 / int|number→number / bool→checkbox / select→下拉 / textarea→多行） */
 function ConfigForm({ plugin }: { plugin: PluginInfo }) {
   const addToast = useStore(s => s.addToast)
   const [values, setValues] = useState<Record<string, unknown>>(() => {
@@ -80,7 +80,8 @@ function ConfigForm({ plugin }: { plugin: PluginInfo }) {
             />
           ) : (
             <input
-              type={field.type === 'int' || field.type === 'number' ? 'number' : 'text'}
+              type={field.type === 'password' ? 'password'
+                : field.type === 'int' || field.type === 'number' ? 'number' : 'text'}
               value={String(values[field.name] ?? '')}
               onChange={e => setValues(v => ({
                 ...v,

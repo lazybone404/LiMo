@@ -33,6 +33,7 @@ from app.storage.store import MARKDOWN_MODES, markdown_dir_has_version
 # 模型内存释放策略的取值表。⚠️ **只取 key 集合，不取文案** —— 文案住下面那张元数据表，
 # 键集相等有模块级断言钉住（两处漂移的失效形态见 `_RELEASE_POLICY_META` 注释）。
 from app.services.vector_worker import RELEASE_POLICIES, TRIGGERS
+from app.engines.plugin_loader import enumerate_sources
 
 router = APIRouter()
 
@@ -462,6 +463,9 @@ async def capabilities(config=Depends(get_config)):
                 "capabilities": ["doc"],
             },
         },
+        # 来源插件（清单导入）：与 `/api/sources` 同一份枚举。前端据此决定
+        # 「从清单导入」入口显不显示 —— 没装插件时导入区与现在逐字相同。
+        "sourcePlugins": enumerate_sources(),
         "engineOptions": engine_options,
         "engineBindings": engine_bindings,
         "styles": list(STYLE_MAP.keys()),

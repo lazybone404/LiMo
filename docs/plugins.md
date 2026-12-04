@@ -3,11 +3,12 @@
 > 加载器：[plugin_loader.py](../backend/app/engines/plugin_loader.py)，启动时 `init_plugins()` 自动扫描 `~/.limo/plugins/`。
 > 参考模板：[backend/plugins/examples/](../backend/plugins/examples/README.md)（照抄即用；含 pymupdf4llm PDF / faster-whisper 本地语音转写 / tesseract 本地 OCR / local_embedding 本地向量化 / rerank 本地重排 / trusted 进程内 六种形态）。
 >
-> **三类基类**：`EnginePlugin`（doc / ocr / asr，「一个文件 → 一段文本」）、
-> `EmbeddingPlugin`（embedding，「一组文本 → 一组向量」）与
-> `RerankPlugin`（rerank，「一个查询 + 一组候选 → 一组 `[下标, 分数]`」）。
-> 同一条扫描 / 门控 / 启用 / 卸载链路，契约不同 —— 后两者见
-> 「[向量化插件](#向量化插件embeddingplugin-v1)」与「[重排插件](#重排插件rerankplugin-v1)」。
+> **四类基类**：`EnginePlugin`（doc / ocr / asr，「一个文件 → 一段文本」）、
+> `EmbeddingPlugin`（embedding，「一组文本 → 一组向量」）、
+> `RerankPlugin`（rerank，「一个查询 + 一组候选 → 一组 `[下标, 分数]`」）与
+> `SourcePlugin`（source，「一段原文 → 一串清单条目」，见
+> 「[清单来源插件](#清单来源插件sourceplugin-v1)」）。同一条扫描 / 门控 / 启用 / 卸载链路，
+> 契约不同。
 
 ## 设计初衷
 
@@ -401,6 +402,56 @@ class MyReranker(RerankPlugin):
 ⚠️ `onnxruntime` / `tokenizers` **不进 `pyproject.toml`**（插件自带 venv）。
 官方只交付模板与契约测试，真实权重（约 544MB）由用户按需下载 —— 见模板 README。
 
+## 清单来源插件（`SourcePlugin` v1）
+
+**第四类基类**：输入不是文件，而是一段原文（链接 / UID / 文本）；输出不是文本，
+而是一串「可以导入的条目」。它服务「按来源批量找内容」（如按 UP 主列出全部投稿），
+用户挑完再走普通导入链路。一次抓取一个子进程，进度与条目**边跑边出**。
+
+```python
+from app.engines.plugin_loader import SourcePlugin
+
+class MySource(SourcePlugin):
+    name = "my-source"
+    display_name = "我的清单来源"
+    user_desc = "从一个页面/账号列出可导入的条目"
+    input_hint = "空间链接或 UID"
+    # ⚠️ 必须进程外；trusted 对这一族不生效（init_plugins 会拒绝）
+    command = [".venv/Scripts/python.exe", "-u", "source.py"]
+    config_schema = [
+        {"name": "token", "type": "password", "label": "访问令牌"},
+    ]
+    timeout = 1800
+```
+
+### 协议（一次性子进程，stdin 一行 JSON、stdout NDJSON）
+
+| 方向 | 一行 JSON |
+|---|---|
+| → 插件 | `{"input": "...", "limit": 2000, "resume": {"cursor": "8"}, "config": {...}, "cancel_file": "C:/.../xxx.flag"}` |
+| ← 插件 | `{"type": "meta", "title": "UP 名", "folder": "UP 名"}` |
+| ← 插件 | `{"type": "item", "url": "https://...", "title": "...", "extra": {"duration": 754, "published": "2026-11-09", "collection": "合集名"}}` |
+| ← 插件 | `{"type": "progress", "fetched": 500, "total": 822, "cursor": "10"}` |
+| ← 插件 | `{"type": "error", "code": "blocked", "message": "412 ..."}` |
+| ← 插件 | `{"type": "done"}` |
+
+- `extra.duration` 用**秒**（整数），展示格式由前端统一处理；`extra.published` 用
+  `YYYY-MM-DD`；`extra.collection` 可选，主程序用它决定「UP名/合集名」文件夹。
+- `cursor` 对主程序**不透明**：只负责原样存下来、下次经 `resume.cursor` 传回。
+- **错误码只有四个**：`invalid_input`（让用户改输入）、`auth_required`（去插件配置填凭据）、
+  `blocked`（平台风控，保留 cursor 稍后续跑）、`failed`（其它，显示原文）。
+- **取消**：主程序在 `cancel_file` 路径写标记；插件应在每页/每批之间检查它，看到就
+  保存进度并正常退出。主程序写标记后宽限 3 秒，仍未退出则 kill。
+- **stdout 只写协议行**：非 JSON 行会让整次抓取显式失败（不是跳过——跳过意味着清单
+  静默少几条）。日志写 stderr，主程序只在失败时取尾部 20 行。
+- ⚠️ **`command` 里的解释器必须是插件目录内的相对路径或绝对路径**：加载器会把任何
+  不以 `-` 开头的片段拼到插件目录下，写裸 `python` 会变成 `<插件目录>/python`。
+  即使脚本只用标准库，也建一个空 venv（`.venv/Scripts/python.exe`）。
+
+**注册在 `source` 类别，但不进 `EngineRegistry`**：它出现在设置页的「清单来源」
+分组与导入面板的「从清单导入」入口，不出现在模型 / 引擎绑定里。这一族的子进程
+**不写 `ready` 握手**，因为不用常驻。
+
 ## 管理 API
 
 | 端点 | 方法 | 说明 |
@@ -411,6 +462,10 @@ class MyReranker(RerankPlugin):
 | `/api/plugins/{name}/enable` / `disable` | POST | 写 `plugin_states`，**重启后生效** |
 | `/api/plugins/{name}` | DELETE | 卸载（删 `~/.limo/plugins/` 下声明文件 + 同名目录含 venv/模型） |
 | `/api/plugins/{name}/config` | PUT | 保存插件配置（`plugin_configs`，落盘 + 内存即时生效，下次执行 stdin 即含新 config；**embedding 插件走环境变量 `LIMO_PLUGIN_CONFIG`**，在子进程启动时读取） |
+| `/api/sources` | GET | 已加载来源插件（与 capabilities 的 `sourcePlugins` 同源） |
+| `/api/sources/{name}/list` | POST | 抓清单（SSE）：逐行转发插件 NDJSON，item 补「已导入」；命中 24h 缓存时回放 |
+| `/api/sources/lists` | GET | 最近清单元信息（读 `cache/source-lists/`，顺手清理 7 天前的） |
+| `/api/sources/lists/{id}` | GET / DELETE | 打开 / 删除一份已存清单 |
 
 前端：设置页「插件」tab —— 按 category 分组卡片、启用开关、卸载二次确认、config_schema 表单。
 

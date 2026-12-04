@@ -179,7 +179,7 @@ export async function apiFetch(url: string, init?: RequestInit): Promise<Respons
 /** 插件 config_schema 字段（简版配置声明，前端渲染表单） */
 export interface ConfigField {
   name: string
-  type: 'string' | 'int' | 'number' | 'bool' | 'select' | 'textarea'
+  type: 'string' | 'password' | 'int' | 'number' | 'bool' | 'select' | 'textarea'
   label?: string
   default?: unknown
   hint?: string
