@@ -151,7 +151,7 @@ function DocRowImpl({
             <span
               className="shrink-0 inline-flex items-center"
               style={{ color: colors.text }}
-              title={SRC_LABEL[doc.sourceType] || '文档'}
+              title={isMerged ? `${sourceCount} 篇合成` : (SRC_LABEL[doc.sourceType] || '文档')}
             >
               <IconByName name={iconForType(doc.sourceType)} size={12} />
             </span>
@@ -168,8 +168,6 @@ function DocRowImpl({
                 待转录
               </span>
             )}
-            {/* 紧凑行里只放一个图标，不放「N 合 1」全称——26px 行的横向空间要留给标题 */}
-            {isMerged && <Layers size={11} className="text-accent/80 shrink-0" aria-label={`${sourceCount} 篇合成`} />}
             <span className="flex-1 min-w-0 text-[12px] truncate">{doc.title}</span>
             {matched && <Search size={11} className="text-accent/80 shrink-0" />}
             {/* ⚠️ 右侧固定 40px：日期与操作组**互斥显示**（hover 覆盖而非并排），
