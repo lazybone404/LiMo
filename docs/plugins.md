@@ -447,6 +447,10 @@ class MySource(SourcePlugin):
 - ⚠️ **`command` 里的解释器必须是插件目录内的相对路径或绝对路径**：加载器会把任何
   不以 `-` 开头的片段拼到插件目录下，写裸 `python` 会变成 `<插件目录>/python`。
   即使脚本只用标准库，也建一个空 venv（`.venv/Scripts/python.exe`）。
+- ⚠️ **子进程环境会清掉 `PYTHONHOME` / `PYTHONPATH`**（`_plugin_env`）：打包版
+  （PyInstaller）把这两个变量指到主程序自己的运行时，插件 venv 继承后 Windows 启动器
+  会报 `No Python at '"...\python.exe'`（退出码 103）—— 同一份 venv 从命令行跑完全正常，
+  排查方向很容易被带偏。
 
 **注册在 `source` 类别，但不进 `EngineRegistry`**：它出现在设置页的「清单来源」
 分组与导入面板的「从清单导入」入口，不出现在模型 / 引擎绑定里。这一族的子进程

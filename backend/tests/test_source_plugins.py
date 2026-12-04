@@ -152,6 +152,23 @@ class TestStreamContract:
         assert rest and rest[-1]["type"] == "done"
 
 
+class TestPlatformEdgeCases:
+    def test_plugin_env_clears_host_python_home(self, monkeypatch):
+        # 打包版会把 PYTHONHOME/PYTHONPATH 指到自身运行时；插件 venv 继承后
+        # Windows 启动器报 No Python at ...（退出码 103）。见 `_plugin_env` 注释。
+        monkeypatch.setenv("PYTHONHOME", "C:/host/runtime")
+        monkeypatch.setenv("PYTHONPATH", "C:/host/site-packages")
+        env = pl._plugin_env()
+        assert "PYTHONHOME" not in env
+        assert "PYTHONPATH" not in env
+        assert env["PYTHONUTF8"] == "1"
+
+    def test_sources_router_uses_structured_logger(self):
+        # 标准库 Logger 不接受 `source=` 这类关键字；用了它，插件的失败路径会
+        # 在「正准备记日志」时二次崩溃，把真正的错误盖掉。
+        assert sources.log.__name__ == "app.core.logging"
+
+
 class TestSourceLists:
     def test_roundtrip_and_list_summary(self, tmp_path):
         list_id = source_lists.make_id("bili-up", "https://space/1")

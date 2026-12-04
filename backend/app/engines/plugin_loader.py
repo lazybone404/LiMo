@@ -399,6 +399,12 @@ def _plugin_env() -> dict[str, str]:
     """
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
+    # ⚠️ 打包版（PyInstaller）会把 `PYTHONHOME` / `PYTHONPATH` 指到自身运行时；
+    # 子进程是插件自己的 venv，继承这两个变量后 Windows 的 venv 启动器会报
+    # `No Python at '"...\python.exe'`（退出码 103）—— 而同一份 venv 从 bash 里跑
+    # 完全正常，排查方向会被带偏。外部插件必须跑在自己的解释器上，这两个变量一律清掉。
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONPATH", None)
     return env
 
 

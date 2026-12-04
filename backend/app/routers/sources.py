@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import threading
 import time
 from typing import Any, Optional
@@ -24,12 +23,11 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.core import logging as log
 from app.core.dependencies import get_store
 from app.core.errors import AppError
 from app.engines.plugin_loader import SOURCE_REGISTRY, enumerate_sources
 from app.services import source_lists
-
-log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["sources"])
 
