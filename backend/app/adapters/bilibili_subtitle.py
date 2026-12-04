@@ -4,10 +4,12 @@ B站字幕直拉 — 通过 B站官方 API 获取字幕，无需下载视频。
 优先策略：人工中文 > AI中文 > 任意语言
 """
 
+import hashlib
 import json
 import logging
 import re
 import time
+import urllib.parse
 from typing import Optional
 
 import requests
@@ -19,10 +21,51 @@ USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+#: WBI 签名的 64 位置换表（B站前端公开常量）。
+MIXIN_TAB = [
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+    27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+    22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+]
 
-def _extract_bvid(url: str) -> Optional[str]:
-    """从 B站 URL 提取 BV 号。支持 b23.tv 短链。"""
-    if "b23.tv" in url or "b23.tv" in url.lower():
+
+def _wbi_sign(params: dict, headers: dict) -> dict:
+    """`/x/player/wbi/v2` 的 WBI 签名。
+
+    2026-12 实测不签名也能返回字幕，但 B 站对需要登录的接口随时可能收紧；
+    签名失败时**退回原参数**（不把「签不了」升级成「没有字幕」）。
+    """
+    try:
+        nav = requests.get("https://api.bilibili.com/x/web-interface/nav",
+                           headers=headers, timeout=10).json()
+        img = (nav.get("data") or {}).get("wbi_img") or {}
+        img_url, sub_url = img.get("img_url", ""), img.get("sub_url", "")
+        if not img_url or not sub_url:
+            return params
+        img_key = img_url.rsplit("/", 1)[-1].split(".")[0]
+        sub_key = sub_url.rsplit("/", 1)[-1].split(".")[0]
+        mixin = "".join((img_key + sub_key)[i] for i in MIXIN_TAB)[:32]
+        p = dict(params)
+        p["wts"] = int(time.time())
+        items = sorted((k, v) for k, v in p.items() if v not in ("", None))
+        query = "&".join(
+            f"{urllib.parse.quote(str(k), safe='')}={urllib.parse.quote(str(v), safe='')}"
+            for k, v in items
+        )
+        p["w_rid"] = hashlib.md5((query + mixin).encode()).hexdigest()
+        return p
+    except Exception:  # noqa: BLE001 —— 签名是加固项，不是字幕的前置条件
+        return params
+
+
+def _extract_target(url: str) -> Optional[tuple[str, int]]:
+    """从 B站 URL 提取 `(BV 号, 分 P)`。支持 b23.tv 短链与 `?p=N`。
+
+    ⚠️ 多 P 视频的每个 P 有独立 cid 与字幕；只取顶层 cid 会让 `?p=2` 永远拿到
+    第一 P 的字幕（看起来「字幕内容和视频对不上」）。
+    """
+    if "b23.tv" in url.lower():
         try:
             resp = requests.head(url, allow_redirects=True, timeout=10,
                                 headers={"User-Agent": USER_AGENT})
@@ -30,7 +73,40 @@ def _extract_bvid(url: str) -> Optional[str]:
         except requests.RequestException:
             return None
     m = re.search(r"BV([0-9A-Za-z]+)", url)
-    return f"BV{m.group(1)}" if m else None
+    if not m:
+        return None
+    pm = re.search(r"[?&]p=(\d+)", url)
+    page = max(1, int(pm.group(1))) if pm else 1
+    return f"BV{m.group(1)}", page
+
+
+class _Retryable(Exception):
+    """可重试的瞬时失败（超时 / 412 / -352）。"""
+
+
+def _get_json(url: str, *, headers: dict, params: dict | None = None,
+              timeout: int = 10, attempts: int = 2) -> dict:
+    """GET → JSON，对**瞬时**失败重试一次；业务错误码不重试。
+
+    B站字幕接口的失败大多是网络抖动或 412 风控，而调用方的兜底是「下载音频 +
+    语音识别」（几十秒、可能计费）。一次 0.8 秒的重试比一次白跑划算。
+    """
+    last: Exception | None = None
+    for i in range(attempts):
+        try:
+            resp = requests.get(url, params=params, headers=headers, timeout=timeout)
+            if resp.status_code == 412:
+                raise _Retryable("HTTP 412")
+            data = resp.json()
+            if data.get("code") in (-352, -412):
+                raise _Retryable(f"code={data.get('code')}")
+            return data
+        except (requests.Timeout, requests.ConnectionError, _Retryable, ValueError) as e:
+            last = e
+            if i == attempts - 1:
+                break
+            time.sleep(0.8 * (i + 1))
+    raise last if last else RuntimeError("请求失败")
 
 
 def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
@@ -38,10 +114,11 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
     B站 API 直拉字幕。返回 {"segments": [...], "language": "zh", "full_text": "..."}
     或 None（无可用字幕）。
     """
-    bvid = _extract_bvid(video_url)
-    if not bvid:
+    target = _extract_target(video_url)
+    if not target:
         logger.info("无法提取 BV 号: %s", video_url[:60])
         return None
+    bvid, page = target
 
     headers = {
         "User-Agent": USER_AGENT,
@@ -56,16 +133,19 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
 
     # 1. view API → cid
     try:
-        resp = requests.get(
+        view_data = _get_json(
             "https://api.bilibili.com/x/web-interface/view",
-            params={"bvid": bvid}, headers=headers, timeout=10
+            params={"bvid": bvid}, headers=headers, timeout=10,
         )
-        data = resp.json()
-        if data.get("code") != 0:
+        if view_data.get("code") != 0:
             logger.info("view API 错误: bvid=%s code=%d msg=%s",
-                       bvid, data.get("code"), data.get("message"))
+                       bvid, view_data.get("code"), view_data.get("message"))
             return None
-        cid = data["data"].get("cid")
+        pages = view_data["data"].get("pages") or []
+        if page > 1 and len(pages) >= page:
+            cid = pages[page - 1].get("cid")
+        else:
+            cid = view_data["data"].get("cid")
         if not cid:
             logger.info("未获取到 cid: %s", bvid)
             return None
@@ -76,17 +156,26 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
         logger.warning("view API 请求失败: %s", e)
         return None
 
-    # 2. player API → 字幕列表
+    # 2. player API → 字幕列表（带 WBI 签名；签名失败自动退回不签名）
     try:
-        resp = requests.get(
-            "https://api.bilibili.com/x/player/wbi/v2",
-            params={"bvid": bvid, "cid": cid}, headers=headers, timeout=10
-        )
-        data = resp.json()
-        if data.get("code") != 0:
-            logger.info("player API 错误: bvid=%s code=%d", bvid, data.get("code"))
+        player_url = "https://api.bilibili.com/x/player/wbi/v2"
+        player_data = None
+        for attempt in range(2):
+            try:
+                player_data = _get_json(
+                    player_url,
+                    params=_wbi_sign({"bvid": bvid, "cid": cid}, headers),
+                    headers=headers, timeout=10, attempts=1,
+                )
+                break
+            except Exception:
+                if attempt == 1:
+                    raise
+                time.sleep(0.8)
+        if player_data.get("code") != 0:
+            logger.info("player API 错误: bvid=%s code=%d", bvid, player_data.get("code"))
             return None
-        subtitles = data.get("data", {}).get("subtitle", {}).get("subtitles", [])
+        subtitles = player_data.get("data", {}).get("subtitle", {}).get("subtitles", [])
     except requests.Timeout:
         logger.warning("player API 超时: %s", bvid)
         return None
@@ -95,7 +184,16 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
         return None
 
     if not subtitles:
-        logger.info("%s 无可用字幕轨", bvid)
+        # ⚠️ 匿名接口现在**恒返回空字幕**（2026-12 实测），与「这个视频真没字幕」
+        # 无法区分。不把 Cookie 缺失单独点名，用户只会看到「字幕功能坏了」，
+        # 而程序其实会回退到下载 + 语音识别（慢且可能计费）。
+        if "SESSDATA=" not in (cookie or ""):
+            logger.warning(
+                "B站字幕为空：未配置 Cookie（设置 → 导入 → B站 Cookie），"
+                "将回退下载 + 语音识别"
+            )
+        else:
+            logger.info("%s 无可用字幕轨", bvid)
         return None
 
     # 3. 优先级选轨：人工中文 > AI中文 > 任意
@@ -103,14 +201,11 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
         lan = (s.get("lan") or "").lower()
         return lan.startswith("zh") or lan == "ai-zh"
 
-    chosen = None
-    for s in subtitles:
-        if _is_zh(s) and not s.get("ai_type"):
-            chosen = s; break
+    # 人工字幕没有 `ai_type` 字段；`ai_type=0` 的 ai-zh 是 AI 中文，
+    # 不能当人工轨优先。只有都拿不到时才退到任意一条。
+    chosen = next((s for s in subtitles if _is_zh(s) and "ai_type" not in s), None)
     if not chosen:
-        for s in subtitles:
-            if _is_zh(s):
-                chosen = s; break
+        chosen = next((s for s in subtitles if _is_zh(s)), None)
     if not chosen:
         chosen = subtitles[0]
 
@@ -123,7 +218,7 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
 
     # 4. 下载解析字幕 JSON
     try:
-        body = requests.get(sub_url, headers=headers, timeout=15).json().get("body", [])
+        body = _get_json(sub_url, headers=headers, timeout=15).get("body", [])
     except requests.Timeout:
         logger.warning("字幕JSON下载超时: %s", bvid)
         return None
@@ -149,7 +244,7 @@ def fetch_subtitles(video_url: str, cookie: str = "") -> Optional[dict]:
     lan = chosen.get("lan") or "zh"
 
     # 提取视频元信息（标题、封面）— view API 返回的 data.data
-    video_info = data.get("data", {})
+    video_info = view_data.get("data", {})
     title = video_info.get("title", "")
     pic = video_info.get("pic", "")
     uploader = video_info.get("owner", {}).get("name", "")

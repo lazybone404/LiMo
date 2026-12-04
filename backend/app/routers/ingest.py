@@ -441,17 +441,24 @@ def _inject_cookies(adapter: object, inp: PipelineInput, config: dict) -> None:
     if adapter.name != "video" or not hasattr(adapter, 'cookies'):
         return
     auth = config.get("auth", {})
-    url_domain = (inp.url or "").lower()
+    # ⚠️ 主机名判据与 `VideoAdapter.adapt()` 的**字幕路由同源**（同一组常量 +
+    # 同一个 `_host_in`）。此前这里用 `"bilibili" in url` 的子串判断 ——
+    # `b23.tv` 短链因此注入不到 Cookie，而适配器认它、会去拉字幕，结果匿名
+    # 接口返回空字幕，静默回退下载+转写。
+    from app.adapters.video import (
+        BILIBILI_SUBTITLE_DOMAINS, DOUYIN_DOMAINS, YOUTUBE_DOMAINS, _host_in,
+    )
+    url = inp.url or ""
     bili_cookie = auth.get("bilibili", "")
     youtube_cookie = auth.get("youtube", "")
     douyin_cookie = auth.get("douyin", "")
-    if "bilibili" in url_domain and bili_cookie:
+    if _host_in(url, BILIBILI_SUBTITLE_DOMAINS) and bili_cookie:
         adapter.cookies = bili_cookie.strip().strip("'\"").strip()
         log.info("注入 B站 Cookie", domain="bilibili")
-    elif ("youtube" in url_domain or "youtu.be" in url_domain) and youtube_cookie:
+    elif _host_in(url, YOUTUBE_DOMAINS) and youtube_cookie:
         adapter.cookies = youtube_cookie
         log.info("注入 YouTube Cookie", domain="youtube")
-    elif "douyin" in url_domain and douyin_cookie:
+    elif _host_in(url, DOUYIN_DOMAINS) and douyin_cookie:
         # 兼容多种格式：直接粘贴的 key=value、Chrome 表格、Netscape
         from app.core.cookie_parser import auto_parse
         parsed = auto_parse(douyin_cookie)

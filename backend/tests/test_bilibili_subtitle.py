@@ -1,0 +1,143 @@
+"""B站字幕直拉：Cookie 缺失的显性提示、元信息不被 player 响应覆盖、WBI 签名失败可回退。"""
+import logging
+
+from app.adapters import bilibili_subtitle as bs
+
+
+class _Resp:
+    status_code = 200
+
+    def __init__(self, data):
+        self._data = data
+
+    def json(self):
+        return self._data
+
+
+VIEW = {"code": 0, "data": {"cid": 123, "title": "视频标题", "pic": "https://cover/1.jpg",
+                            "owner": {"name": "UP 名"}}}
+PLAYER = {"code": 0, "data": {"subtitle": {"subtitles": [
+    {"lan": "ai-zh", "ai_type": 0, "subtitle_url": "//sub.example/zh.json"},
+    {"lan": "ai-en", "ai_type": 1, "subtitle_url": "//sub.example/en.json"},
+]}}}
+SUBS = {"body": [
+    {"from": 0.0, "to": 1.5, "content": "第一句"},
+    {"from": 1.5, "to": 3.0, "content": "第二句"},
+]}
+NAV_FAIL = {"code": -101, "data": {}}
+
+
+def _fake_get(url, params=None, headers=None, timeout=None):
+    if url.endswith("/x/web-interface/nav"):
+        return _Resp(NAV_FAIL)
+    if url.endswith("/x/web-interface/view"):
+        return _Resp(VIEW)
+    if url.endswith("/x/player/wbi/v2"):
+        return _Resp(PLAYER)
+    if "sub.example" in url:
+        return _Resp(SUBS)
+    raise AssertionError(url)
+
+
+def test_no_cookie_warns_about_configuration(monkeypatch, caplog):
+    # 真实行为：匿名调 player 返回 code=0 但字幕轨为 0（2026-12 实测）
+    empty_player = {"code": 0, "data": {"subtitle": {"subtitles": []}}}
+
+    def anon_get(url, params=None, headers=None, timeout=None):
+        if url.endswith("/x/web-interface/view"):
+            return _Resp(VIEW)
+        if url.endswith("/x/player/wbi/v2"):
+            return _Resp(empty_player)
+        if url.endswith("/x/web-interface/nav"):
+            return _Resp(NAV_FAIL)
+        raise AssertionError(url)
+
+    monkeypatch.setattr(bs.requests, "get", anon_get)
+    with caplog.at_level(logging.WARNING):
+        assert bs.fetch_subtitles("https://www.bilibili.com/video/BV1xx", "") is None
+    assert any("未配置 Cookie" in r.message for r in caplog.records)
+
+
+def test_metadata_comes_from_view_not_player(monkeypatch):
+    # 回归：view 与 player 两次响应曾共用变量 `data`，标题/封面从 player 里取成空。
+    monkeypatch.setattr(bs.requests, "get", _fake_get)
+    out = bs.fetch_subtitles("https://www.bilibili.com/video/BV1xx", "SESSDATA=abc")
+    assert out is not None
+    assert out["title"] == "视频标题"
+    assert out["cover_url"] == "https://cover/1.jpg"
+    assert out["uploader"] == "UP 名"
+    assert out["language"] == "ai-zh"
+    assert [s["text"] for s in out["segments"]] == ["第一句", "第二句"]
+
+
+def test_wbi_sign_failure_falls_back_to_unsigned(monkeypatch):
+    # nav 不可用 → 签名原样返回参数；player 仍应被调用并拿到字幕
+    monkeypatch.setattr(bs.requests, "get", _fake_get)
+    signed = bs._wbi_sign({"bvid": "BV1xx", "cid": 1}, {})
+    assert "w_rid" not in signed
+    assert bs.fetch_subtitles("https://www.bilibili.com/video/BV1xx", "SESSDATA=abc") is not None
+
+
+VIEW_MULTI = {"code": 0, "data": {
+    "cid": 100, "title": "多P视频", "pic": "https://cover/1.jpg",
+    "owner": {"name": "UP"},
+    "pages": [{"cid": 100}, {"cid": 200}],
+}}
+
+
+def test_multi_page_url_uses_its_own_cid(monkeypatch):
+    seen = {}
+
+    def fake(url, params=None, headers=None, timeout=None):
+        if url.endswith("/x/web-interface/view"):
+            return _Resp(VIEW_MULTI)
+        if url.endswith("/x/player/wbi/v2"):
+            seen["cid"] = params.get("cid")
+            return _Resp(PLAYER)
+        if url.endswith("/x/web-interface/nav"):
+            return _Resp(NAV_FAIL)
+        if "sub.example" in url:
+            return _Resp(SUBS)
+        raise AssertionError(url)
+
+    monkeypatch.setattr(bs.requests, "get", fake)
+    out = bs.fetch_subtitles("https://www.bilibili.com/video/BV1xx?p=2", "SESSDATA=abc")
+    assert out is not None
+    assert seen["cid"] == 200
+
+
+def test_transient_failure_is_retried(monkeypatch):
+    calls = {"view": 0}
+    monkeypatch.setattr(bs.time, "sleep", lambda *_: None)
+
+    def fake(url, params=None, headers=None, timeout=None):
+        if url.endswith("/x/web-interface/view"):
+            calls["view"] += 1
+            if calls["view"] == 1:
+                raise bs.requests.Timeout()
+            return _Resp(VIEW)
+        if url.endswith("/x/player/wbi/v2"):
+            return _Resp(PLAYER)
+        if url.endswith("/x/web-interface/nav"):
+            return _Resp(NAV_FAIL)
+        if "sub.example" in url:
+            return _Resp(SUBS)
+        raise AssertionError(url)
+
+    monkeypatch.setattr(bs.requests, "get", fake)
+    assert bs.fetch_subtitles("https://www.bilibili.com/video/BV1xx", "SESSDATA=abc") is not None
+    assert calls["view"] == 2
+
+
+def test_b23_short_link_gets_bilibili_cookie(monkeypatch):
+    from app.routers.ingest import _inject_cookies
+    from app.core.types import InputType, PipelineInput
+
+    class Adapter:
+        name = "video"
+        cookies = ""
+
+    a = Adapter()
+    _inject_cookies(a, PipelineInput(type=InputType.URL, url="https://b23.tv/abc"),
+                    {"auth": {"bilibili": "SESSDATA=abc"}})
+    assert a.cookies == "SESSDATA=abc"

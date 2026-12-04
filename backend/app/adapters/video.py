@@ -270,6 +270,12 @@ class VideoAdapter(PipelineAdapter):
                         ),
                         engine="bilibili_api",
                     )
+                elif "SESSDATA=" not in (cookie or ""):
+                    # 匿名接口现在恒返回空字幕（2026-12 实测）。把它和「视频真没字幕」
+                    # 分开说：用户需要去设置里补 Cookie，而不是等几十秒的下载+转写。
+                    warnings.append("未配置 B站 Cookie，字幕不可用，已回退下载+转写")
+                    pg("fetching_subtitles", "running",
+                       "未配置 B站 Cookie，改用下载+转写（设置 → 导入 → B站 Cookie）", 15)
             except Exception as e:
                 warnings.append(f"B站字幕拉取失败: {e}")
                 logger.debug("B站字幕拉取失败，回退下载: %s", e)
