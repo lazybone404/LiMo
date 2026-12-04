@@ -468,6 +468,7 @@ class MySource(SourcePlugin):
 | `/api/plugins/{name}/config` | PUT | 保存插件配置（`plugin_configs`，落盘 + 内存即时生效，下次执行 stdin 即含新 config；**embedding 插件走环境变量 `LIMO_PLUGIN_CONFIG`**，在子进程启动时读取） |
 | `/api/sources` | GET | 已加载来源插件（与 capabilities 的 `sourcePlugins` 同源） |
 | `/api/sources/{name}/list` | POST | 抓清单（SSE）：逐行转发插件 NDJSON，item 补「已导入」；命中 24h 缓存时回放 |
+| `/api/sources/import` | POST | 清单快速入库：按 url/title/duration 直接建「待转录」文档，跳过逐条探测与封面 |
 | `/api/sources/lists` | GET | 最近清单元信息（读 `cache/source-lists/`，顺手清理 7 天前的） |
 | `/api/sources/lists/{id}` | GET / DELETE | 打开 / 删除一份已存清单 |
 

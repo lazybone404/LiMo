@@ -16,10 +16,9 @@ import { BatchImportDialog } from './BatchImportDialog'
 import { SourceListDialog, type ListImportOptions } from './SourceListDialog'
 import { useBatchImport } from './useBatchImport'
 import { planBatchUrls } from './batchImport'
-import { ingestOneUrl } from '../../lib/ingest-one'
 import { useSourceRun } from '../../lib/source-list-runner'
 import { batchTranscripts } from '../../api/transcripts'
-import type { SourceItem } from '../../api/sources'
+import { importSourceItems, type SourceItem } from '../../api/sources'
 import { GenerateOptions } from './GenerateOptions'
 import { ImageModeCards } from './ImageModeCards'
 import { EpubInterpretPanel } from '../preview/EpubInterpretPanel'
@@ -497,39 +496,37 @@ export function GenPanel() {
       const dupIds: string[] = []
       let failed = 0
       try {
-        // 清单里已经标为「已导入」的条目默认不再发请求：导入只会得到 duplicate，
-        // 而每条都要先花 2–5 秒做一次 yt-dlp 元数据探测。勾了「移动已存在」时不能跳
-        // —— 那些条目的服务端 id 只有 ingest 的 duplicate 响应里才有。
-        const targets = opts.moveExisting ? items : items.filter(it => !it.imported)
-        const skipped = items.length - targets.length
-        let doneCount = 0
-
-        // 导入本身按 2 路并发。此前是严格串行，每篇 2–5 秒的元数据探测叠起来，
-        // 20 篇要一分多钟。上限刻意只有 2：视频站点对连续请求有风控，
-        // 再高会开始 412，反而更慢。
-        const worker = async () => {
-          while (!ctrl.signal.aborted) {
-            const item = targets[doneCount]
-            if (!item) break
-            doneCount++
-            setProcessing(taskKey, {
-              kind: 'import', title: `清单导入 ${doneCount}/${targets.length}`,
-            })
-            const out = await ingestOneUrl(item.url, probeOpts, ctrl.signal)
-            if (out.type === 'aborted') return
-            if (out.type === 'error') { failed++; continue }
-            const doc = out.doc
-            const isDup = doc.status === 'duplicate_url' || doc.status === 'duplicate_content'
-            if (!useStore.getState().docs.find(d => d.id === doc.id)) {
-              addDoc(optimisticDoc(doc, doc.sourceType || 'video'))
+        // 快速入库：只把清单里的 url / title / duration 发给后端，跳过 yt-dlp
+        // 探测与封面下载。普通逐条 ingest 每篇 2–5 秒，这里一批 100 条秒级完成。
+        // 已导入条目由后端 `find_by_url` 判重，不需要前端先过滤。
+        const CHUNK = 100
+        for (let start = 0; start < items.length; start += CHUNK) {
+          if (ctrl.signal.aborted) break
+          const chunk = items.slice(start, start + CHUNK)
+          setProcessing(taskKey, {
+            kind: 'import',
+            title: `清单导入 ${Math.min(start + chunk.length, items.length)}/${items.length}`,
+          })
+          try {
+            const res = await importSourceItems(chunk, ctrl.signal)
+            for (const row of res.results) {
+              if (row.status === 'done') {
+                newIds.push(row.id)
+                if (!useStore.getState().docs.find(d => d.id === row.id)) {
+                  addDoc(optimisticDoc(row as never, row.sourceType || 'video'))
+                }
+              } else if (row.status.startsWith('duplicate')) {
+                dupIds.push(row.id)
+              } else {
+                failed++
+              }
             }
-            if (isDup) dupIds.push(doc.id)
-            else newIds.push(doc.id)
+          } catch (e) {
+            if (ctrl.signal.aborted) break
+            failed += chunk.length
+            addToast(`快速入库失败：${getErrorMessage(e)}`, 'error')
           }
         }
-        await Promise.all(Array.from(
-          { length: Math.min(2, targets.length) }, () => worker(),
-        ))
 
         const folderPath = opts.folder.trim()
         if (folderPath && (newIds.length > 0 || (opts.moveExisting && dupIds.length > 0))) {
@@ -568,8 +565,7 @@ export function GenPanel() {
         }
 
         const parts = [`成功 ${newIds.length} 篇`]
-        const dupTotal = dupIds.length + skipped
-        if (dupTotal) parts.push(`已存在 ${dupTotal} 篇`)
+        if (dupIds.length) parts.push(`已存在 ${dupIds.length} 篇`)
         if (failed) parts.push(`失败 ${failed} 篇`)
         addToast(`清单导入完成：${parts.join('，')}`, failed ? 'error' : 'success')
       } finally {

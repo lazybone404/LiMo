@@ -147,7 +147,8 @@ transcript × N ──→ POST /api/synthesis/stream ──→ 新的 composite 
 - **清单落盘是真相**：`{库}/cache/source-lists/<来源>-<输入哈希>.json`，抓取中每页写一次（tmp + `os.replace`），`complete` 在 done 时置真。最近清单列表读这些文件；7 天没打开的顺带清理。`imported` 不写进文件，打开时实时补，删了文档标记会自动变回「未导入」。
 - **续跑**：`resume.cursor` 对主程序不透明；续跑时后端先接回旧条目再追加，并按 URL 去重（插件可能重发边界条目）。失败留下的 `items=[] / complete=false` 文件不算缓存命中，否则「再试一次」永远回放空列表。
 - **前端运行器在模块级**（`lib/source-list-runner.ts`）：关掉对话框不停止，重新打开从运行器读回进度；页面刷新后从服务端清单文件恢复，localStorage 不存整份清单。
-- **入库是后置三步**：逐条 `ingestURL` → `ensure-path` 建夹（全重复且没勾「移动已存在」时不建）→ 批量移动 → 只给新文档批量打标签。后两步失败不改变导入结论，只弹 warning。整批通过 `submitTask('import', …)` 占 **1 个**导入槽，任务面板一条、标题随进度写成「清单导入 i/N」。
+- **入库走「快速入库」而不是逐条 `/ingest`**：`POST /api/sources/import` 接收清单条目（url / title / duration），直接复用 `_persist_ingest_result` 建「待转录」占位文档 —— 跳过 yt-dlp 元数据探测与封面下载，几百条是秒级。代价是文档暂时没有封面。后端按 `find_by_url` 逐条判重。
+- **文件夹与标签是后置动作**：`ensure-path` 建夹（全重复且没勾「移动已存在」时不建）→ 批量移动 → 只给新文档批量打标签。后两步失败不改变导入结论，只弹 warning；完成后前端刷新 `listTranscripts` + `listFolders`，否则界面停在导入前的乐观条目上，看起来像「没进文件夹 / 没打标签」。整批通过 `submitTask('import', …)` 占 **1 个**导入槽，任务面板一条、标题随进度写成「清单导入 i/N」。
 
 ### 生成与处理
 - **双产物并行**：非流式端点走 `generate_both()`（`asyncio.gather`）；流式端点（`/generate/{id}/stream`）用 `_run_product` 协程 ×2 + `asyncio.Queue` 汇合事件（chunk 交错到达 SSE 顺序安全）+ `asyncio.gather` 收拢。⚠️ **gather 返回顺序 = 任务创建顺序，解包变量名必须同序**（曾解包反了 → notes/polished 内容互换写进对方文件）。source_type 派发 prompt（视频/网页→通用，PDF/Document→文档 prompt，Excel→分析报告+数据摘要）

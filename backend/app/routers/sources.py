@@ -15,17 +15,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import tempfile
 import threading
 import time
+import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.core import logging as log
 from app.core.dependencies import get_store
 from app.core.errors import AppError
+from app.core.types import AdapterOutput, InputType, PipelineInput, RawMetadata
 from app.engines.plugin_loader import SOURCE_REGISTRY, enumerate_sources
 from app.services import source_lists
 
@@ -34,6 +38,8 @@ router = APIRouter(tags=["sources"])
 MAX_INPUT_CHARS = 4000
 MAX_LIMIT = 10000
 WRITE_EVERY_ITEMS = 50
+#: 一次快速入库最多多少条。清单一次导几百条很常见；500 条在本机落库是秒级。
+MAX_IMPORT_ITEMS = 500
 
 
 class SourceListRequest(BaseModel):
@@ -95,6 +101,89 @@ async def delete_saved(list_id: str, store=Depends(get_store)) -> dict:
     if not source_lists.delete(store.root, list_id):
         raise AppError("SOURCE_LIST_NOT_FOUND", "清单不存在或已被清理", status_code=404)
     return {"status": "ok"}
+
+
+class SourceImportItem(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    title: str = ""
+    duration: int = 0
+
+
+class SourceImportRequest(BaseModel):
+    items: list[SourceImportItem] = Field(default_factory=list, max_length=MAX_IMPORT_ITEMS)
+
+
+@router.post("/sources/import")
+async def import_source_items(
+    request: Request, req: SourceImportRequest, store=Depends(get_store),
+) -> dict:
+    """清单快速入库：只用清单里的 url/title/duration 建「待转录」占位文档。
+
+    为什么另开一条路：普通 `/ingest` 每篇要用 yt-dlp 拉一次视频页元数据（2–5 秒）
+    再下载封面，一条一条跑时 20 篇要一分多钟；而清单里已经带了标题与时长。
+    这里跳过探测与封面，只做「URL 去重 → 写占位正文 → 落库 → 写全文索引」。
+
+    ⚠️ 复用 `_persist_ingest_result` 而不是另写一份写盘逻辑：占位正文、
+    `transcribeState=pending`、索引闸门（`status == "done"`）都在那里。
+    只传 `cover_url=""`，所以没有封面下载这一步。
+    """
+    from app.routers.ingest import (
+        _index_if_persisted, _pending_placeholder, _persist_ingest_result,
+    )
+
+    if len(req.items) > MAX_IMPORT_ITEMS:
+        raise AppError(
+            "SOURCE_IMPORT_TOO_MANY",
+            f"一次最多快速入库 {MAX_IMPORT_ITEMS} 条",
+            recoverable=True,
+        )
+
+    media_dir = tempfile.mkdtemp(prefix="limo_quick_")
+    results: list[dict] = []
+    try:
+        for item in req.items:
+            url = item.url.strip()
+            if not (url.startswith("http://") or url.startswith("https://")):
+                results.append({"status": "error", "id": "", "title": item.title,
+                                "message": "不是链接"})
+                continue
+            existing = store.find_by_url(url)
+            if existing:
+                results.append({
+                    "status": "duplicate_url", "id": existing["id"],
+                    "title": existing.get("title", ""),
+                    "message": f"已导入过《{existing.get('title', '')}》",
+                })
+                continue
+
+            tx_id = f"tr_{uuid.uuid4().hex[:12]}"
+            output = AdapterOutput(
+                raw_text=_pending_placeholder(tx_id),
+                metadata=RawMetadata(
+                    source_title=(item.title or url)[:200],
+                    duration=max(0, int(item.duration or 0)),
+                    cover_url="",
+                ),
+                engine="pending",
+            )
+            inp = PipelineInput(type=InputType.URL, url=url)
+            try:
+                result = await _persist_ingest_result(
+                    store, output, "video", inp, media_dir, tx_id=tx_id,
+                )
+                _index_if_persisted(request, result)
+                results.append(result)
+            except Exception as e:  # noqa: BLE001 —— 单条失败不拖累整批
+                log.warning("清单快速入库单条失败", url=url[:200], err=str(e)[:200])
+                results.append({"status": "error", "id": "", "title": item.title,
+                                "message": str(e)[:200]})
+    finally:
+        shutil.rmtree(media_dir, ignore_errors=True)
+
+    done = sum(1 for r in results if r.get("status") == "done")
+    duplicate = sum(1 for r in results if str(r.get("status", "")).startswith("duplicate"))
+    return {"results": results, "done": done, "duplicate": duplicate,
+            "failed": len(results) - done - duplicate}
 
 
 @router.post("/sources/{name}/list")

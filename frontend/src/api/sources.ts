@@ -113,3 +113,42 @@ export async function streamSourceList(
   if (!reader) throw new Error('无法读取清单流')
   await parseSSEStream(reader, onEvent)
 }
+
+
+export interface QuickImportRow {
+  status: string
+  id: string
+  title: string
+  message?: string
+  sourceType?: string
+  transcribeState?: string
+}
+
+export interface QuickImportResponse {
+  results: QuickImportRow[]
+  done: number
+  duplicate: number
+  failed: number
+}
+
+/**
+ * 快速入库：只带清单里的 url/title/duration，后端跳过 yt-dlp 探测与封面下载，
+ * 直接建「待转录」占位文档。单条耗时从 2–5 秒降到毫秒级。
+ */
+export async function importSourceItems(
+  items: SourceItem[], signal?: AbortSignal,
+): Promise<QuickImportResponse> {
+  const r = await apiFetch(`${BASE}/sources/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      items: items.map(it => ({
+        url: it.url,
+        title: it.title || '',
+        duration: it.extra?.duration || 0,
+      })),
+    }),
+    signal,
+  })
+  return r.json() as Promise<QuickImportResponse>
+}
