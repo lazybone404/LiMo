@@ -603,6 +603,7 @@ async def _run_adapter(adapter, inp: PipelineInput, *, probe_only: bool, engine_
 async def _persist_ingest_result(
     store, output, adapter_name: str,
     inp: PipelineInput, media_dir: str, tx_id: str | None = None,
+    persist_cover: bool = True,
 ) -> dict:
     """持久化适配器输出 → 内容去重 → 保存 RawTranscript → 返回结果 dict。
 
@@ -650,7 +651,7 @@ async def _persist_ingest_result(
         output.metadata.cover_url = f"/api/assets/{tx_id}/original.png"
 
     # 视频类型：封面缩略图下载到 doc_dir/assets/（to_thread 释放事件循环）
-    if output.metadata and output.metadata.cover_url:
+    if persist_cover and output.metadata and output.metadata.cover_url:
         output.metadata.cover_url = await asyncio.to_thread(
             _persist_cover_image, output.metadata.cover_url, doc_dir, tx_id)
 

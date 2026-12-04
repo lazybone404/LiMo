@@ -352,7 +352,7 @@ class VideoAdapter(PipelineAdapter):
         if not asr_result.get("segments"):
             # 汇总 ASR 失败原因
             fail_reasons = [w for w in warnings
-                            if "失败" in w or "不可用" in w or "未识别" in w]
+                            if "失败" in w or "不可用" in w or "未识别" in w or "绑定" in w]
             detail = "; ".join(fail_reasons) if fail_reasons else "所有语音识别引擎均失败"
             raise FatalError(f"语音转写失败: {detail}")
 
@@ -533,6 +533,12 @@ class VideoAdapter(PipelineAdapter):
             msg = str(e).lower()
             if any(kw in msg for kw in ("412", "timeout", "connection", "5xx", "503", "502")):
                 raise RetryableError(f"yt-dlp 下载失败: {e}") from e
+            if "deleted or geo-restricted" in msg:
+                # B站/YouTube 对「已删除」与「地区限制」共用这一句；中文里分开说，
+                # 用户才知道该换链接还是换网络，而不是反复重试。
+                raise FatalError(
+                    "源视频可能已删除或仅特定地区可见（原链接失效 / 地区限制），"
+                    "请检查视频是否仍可正常打开") from e
             raise FatalError(f"yt-dlp 下载失败: {e}") from e
 
     def _extract_audio(self, video_path: Path) -> Path:
@@ -568,13 +574,13 @@ class VideoAdapter(PipelineAdapter):
 
         # 取有效绑定
         emap = {m["id"]: m for m in engine_models}
-        for mid in model_ids:
+
+        def _resolve(mid) -> tuple[str, object, str, str] | None:
             bm = emap.get(mid)
             if not bm:
-                continue
+                return None
             provider_id = bm["provider_id"]
             model_name = bm["model_name"]
-
             if provider_id == "dashscope":
                 eng_name = "dashscope-asr"
             elif provider_id == "bcut":
@@ -582,17 +588,32 @@ class VideoAdapter(PipelineAdapter):
             else:
                 eng_name = model_name
             engine = EngineRegistry.get("asr", eng_name)
-            if engine:
-                return eng_name, engine, model_name, provider_id
+            return (eng_name, engine, model_name, provider_id) if engine else None
 
-        # 所有绑定均不可用 → 不降级，返回空（调用方报错）
-        logger.error("ASR 绑定链为空或全部失败，请在设置中更换 ASR 引擎")
+        for mid in model_ids:
+            got = _resolve(mid)
+            if got:
+                return got
+
+        # 绑定的模型 id 已不存在（模型被删 / 配置迁移遗留）→ 用第一个可用的 ASR 模型。
+        # 这不是「引擎失败降级链」：那说的是绑定的引擎**跑失败**时不偷偷换引擎；
+        # 这里是绑定本身指向一个不存在的 id，不兜底的话每次转录都只报「绑定为空」，
+        # 而设置页看起来一切正常。
+        for bm in engine_models:
+            if bm.get("category") != "asr":
+                continue
+            got = _resolve(bm.get("id"))
+            if got:
+                logger.warning("ASR 绑定 %s 不存在，改用默认引擎 %s", model_ids, got[0])
+                return got
+
+        logger.error("ASR 绑定为空或绑定的模型不存在，请在设置 → 引擎 中选择语音转写引擎")
         return "", None, "", ""
 
     async def _transcribe(self, audio_path: Path, warnings: list) -> dict:
         eng_name, engine, model_name, provider_id = self._resolve_asr_engine()
         if not engine:
-            warnings.append("ASR 引擎未注册: " + eng_name)
+            warnings.append("ASR 绑定为空或模型不存在（设置 → 引擎 → 语音转写）")
             return {"segments": [], "language": "unknown"}
 
         # 凭据 + 模型名都注入到**副本**上（`apply_provider_credentials` 返回 copy）。
@@ -669,7 +690,7 @@ class VideoAdapter(PipelineAdapter):
             # 汇总 ASR 失败原因（对齐 URL 路径）：warnings 里带「失败/不可用」的原因
             # （如「ASR dashscope-asr 失败: DashScope API key 未配置」），让用户看到具体原因
             fail_reasons = [w for w in warnings
-                            if "失败" in w or "不可用" in w or "未识别" in w]
+                            if "失败" in w or "不可用" in w or "未识别" in w or "绑定" in w]
             detail = "; ".join(fail_reasons) if fail_reasons else "所有语音识别引擎均失败"
             raise FatalError(f"语音转写失败: {detail}")
 

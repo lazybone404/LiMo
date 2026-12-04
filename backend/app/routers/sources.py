@@ -107,6 +107,9 @@ class SourceImportItem(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
     title: str = ""
     duration: int = 0
+    #: 平台封面 URL。**只存远程地址，不下载** —— 前端 `<img>` 带 no-referrer 直接加载，
+    #: 快速入库的速度不被几百张图片拖垮。
+    cover: str = ""
 
 
 class SourceImportRequest(BaseModel):
@@ -162,7 +165,7 @@ async def import_source_items(
                 metadata=RawMetadata(
                     source_title=(item.title or url)[:200],
                     duration=max(0, int(item.duration or 0)),
-                    cover_url="",
+                    cover_url=item.cover[:2048],
                 ),
                 engine="pending",
             )
@@ -170,6 +173,7 @@ async def import_source_items(
             try:
                 result = await _persist_ingest_result(
                     store, output, "video", inp, media_dir, tx_id=tx_id,
+                    persist_cover=False,
                 )
                 _index_if_persisted(request, result)
                 results.append(result)

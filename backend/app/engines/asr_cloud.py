@@ -107,6 +107,29 @@ class DashScopeASREngine(Engine):
         text = sentence.text if hasattr(sentence, 'text') else str(sentence)
         return {"utterances": [{"text": text, "start": 0, "end": 0}]}
 
+    @staticmethod
+    def _task_failure(output: dict) -> tuple[str, str] | None:
+        """异步任务的失败分型：`None` = 成功；`("no_speech", "")` = 没人声；否则带原因。
+
+        ⚠️ 此前完全不看 `task_status`：任务 FAILED 时 `results` 里没有
+        `transcription_url`，解析器得到 0 段并当成功返回，最终被上层报成
+        「未识别到语音」—— 网络/服务错误也被伪装成「音频没人声」。
+        """
+        status = str(output.get("task_status") or "").upper()
+        results = output.get("results") or []
+        codes = {(str(r.get("code") or ""), str(r.get("message") or "")) for r in results}
+        no_speech = {"SUCCESS_WITH_NO_VALID_FRAGMENT"}
+        subtask_failed = any(str(r.get("subtask_status") or "").upper() == "FAILED"
+                             for r in results)
+        if status in ("", "SUCCEEDED") and not (
+                subtask_failed and not (codes & {(c, c) for c in no_speech})):
+            return None
+        if codes and {c for c, _ in codes} <= no_speech:
+            return ("no_speech", "")
+        detail = "; ".join(f"{c}{(' ' + m) if m and m != c else ''}"
+                           for c, m in sorted(codes) if c) or status or "unknown"
+        return ("failed", detail)
+
     def _call_async(self, file_url: str, model: str) -> dict:
         """离线模型（paraformer-v2）→ 异步 Transcription API"""
         if file_url.startswith("http://"):
@@ -186,8 +209,14 @@ class DashScopeASREngine(Engine):
 
         if not output:
             raise RuntimeError("DashScope 转写返回空结果")
-        if not output:
-            raise RuntimeError("DashScope 转写返回空结果")
+
+        failure = self._task_failure(output)
+        if failure:
+            kind, detail = failure
+            if kind == "no_speech":
+                logger.info("DashScope 未识别到人声（SUCCESS_WITH_NO_VALID_FRAGMENT）")
+                return TranscriptResult(language="zh", duration=0, segments=[], full_text="")
+            raise RuntimeError(f"DashScope 转写失败: {detail}")
 
         # 5. 解析结果
         transcription_url = self._find_transcription_url(output)

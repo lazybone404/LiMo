@@ -74,3 +74,17 @@ def test_invalid_url_only_fails_that_item():
         assert store.find_by_url(_url("BV1cc")) is not None
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_quick_import_keeps_remote_cover_without_download():
+    client, store, d = _client()
+    try:
+        data = client.post("/api/sources/import", json={"items": [
+            {"url": _url("BV1cover"), "title": "带封面", "cover": "https://i0.hdslb.com/bfs/a.jpg"},
+        ]}).json()
+        assert data["done"] == 1
+        entry = store.find_by_url(_url("BV1cover"))
+        # 只存远程 URL；前端 img 用 no-referrer 加载，快速入库不下载图片
+        assert entry["coverUrl"] == "https://i0.hdslb.com/bfs/a.jpg"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

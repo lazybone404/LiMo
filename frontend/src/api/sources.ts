@@ -18,6 +18,8 @@ export interface SourceItem {
     /** YYYY-MM-DD */
     published?: string
     collection?: string
+    /** 封面（平台 CDN URL；前端以 no-referrer 加载） */
+    cover?: string
   }
   /** 后端按 `store.find_by_url` 实时补的，不落盘 */
   imported?: boolean
@@ -146,6 +148,7 @@ export async function importSourceItems(
         url: it.url,
         title: it.title || '',
         duration: it.extra?.duration || 0,
+        cover: it.extra?.cover || '',
       })),
     }),
     signal,

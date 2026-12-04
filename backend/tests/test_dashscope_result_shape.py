@@ -25,3 +25,29 @@ def test_top_level_url():
 def test_no_url():
     assert find({"results": [{"file_url": "https://x/audio.mp3"}]}) is None
     assert find({}) is None
+
+
+fail = DashScopeASREngine._task_failure
+
+
+def test_task_failure_no_speech():
+    out = {"task_status": "FAILED", "results": [{
+        "subtask_status": "FAILED",
+        "code": "SUCCESS_WITH_NO_VALID_FRAGMENT",
+        "message": "SUCCESS_WITH_NO_VALID_FRAGMENT",
+    }]}
+    assert fail(out) == ("no_speech", "")
+
+
+def test_task_failure_other_reason_is_explicit():
+    out = {"task_status": "FAILED", "results": [{
+        "subtask_status": "FAILED",
+        "code": "InvalidFile.DownloadFailed",
+        "message": "download failed",
+    }]}
+    assert fail(out) == ("failed", "InvalidFile.DownloadFailed download failed")
+
+
+def test_task_success():
+    assert fail({"task_status": "SUCCEEDED",
+                 "results": [{"subtask_status": "SUCCEEDED"}]}) is None
