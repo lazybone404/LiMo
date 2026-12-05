@@ -958,21 +958,24 @@ export function GenPanel() {
         reasoningBuf.current.delete(taskKey)
         deleteStreamBuffer(notesKey)
         deleteStreamBuffer(polishedKey)
-        if (!isSameDoc(capturedId)) return
         // 刷新版本列表 + 以服务器保存的最终内容为准刷新预览
         // （此前只刷 versions 不刷内容：streamDisplay=false 或流式丢失时产物 tab 永远空白）
+        //
+        // ⚠️ **不能因为用户已切走就整体跳过**：产物已经落盘，`markArtifact` 写的是
+        // `docs` 里这篇的 `modes`，也就是「切回这篇时要不要发产物请求」的判据。
+        // 跳过它的表现是「生成成功 → 切走 → 切回来」笔记显示成「尚未生成」，
+        // 重新打开应用（重新拉列表）才恢复。批量生成一直是这个分工——产物位无条件记，
+        // 预览只在当前文档时刷新（见 `useBatchGenerate.ts::refreshArtifacts`）。
         const refreshSaved = (mode: 'notes' | 'polished') => {
           getMarkdown(capturedId, mode).then(md => {
-            if (!isSameDoc(capturedId)) return
             // 防竞态：用户已重新生成（processingTasks 重新激活）→ 放弃旧响应，
             // 否则旧产物会覆盖新流式内容、污染版本列表
             if (useStore.getState().processingTasks[taskKey]) return
+            // 产物已落盘 → 补记产物位。服务端确认存在才记，**与当前在看哪篇无关**。
+            if (md) useStore.getState().markArtifact(capturedId, mode)
+            if (!isSameDoc(capturedId)) return
             // 生成完成 → 新 entry 无 edited → 标记自动清除（方案 5.3）
             useStore.getState().setMarkdownEdited(mode, !!md?.edited)
-            // 产物已落盘 → 补记产物位。不补的话「生成完 → 切到别的文档 → 切回来」会因
-            // `modes` 里没有它而**一个请求都不发**，笔记看起来凭空消失（`docs` 是生成
-            // 开始之前拉的快照，模式 #52：成对操作只做了一半）。服务端确认存在才记。
-            if (md) useStore.getState().markArtifact(capturedId, mode)
             if (mode === 'notes') {
               // ⚠️ **追问竞态**（2026-10-11）：`followup` 事件推在 `done` **之后**，而本
               // fetch 由 `done` 触发 —— 它可能在事件**之后**才 resolve，把 `onFollowUp`
@@ -995,6 +998,9 @@ export function GenPanel() {
         }
         refreshSaved('notes')
         refreshSaved('polished')
+        // 切走时不在这篇之外的地方弹完成提示（后台生成照跑，产物位已在上面的
+        // `refreshSaved` 里记好）。这里仍要复位 `genOutcomeRef`，免得留给下一篇。
+        if (!isSameDoc(capturedId)) { genOutcomeRef.current = 'ok'; return }
         // 按结果状态报 Toast——部分失败（polished 超时但 notes 成功）时报
         // "部分失败"而非"生成完成"（此前 warning + done 两个事件 → 双 Toast 矛盾）
         if (genOutcomeRef.current === 'partial') {
@@ -1073,43 +1079,41 @@ export function GenPanel() {
         setProcessing(taskKey, null)
         productChars.current.delete(taskKey)
         reasoningBuf.current.delete(taskKey)
-        if (!isSameDoc(capturedId)) {
-          // 切走时取消：不保留（切回时 effect 从服务器加载），只清理 buffer
-          deleteStreamBuffer(notesKey)
-          deleteStreamBuffer(polishedKey)
-          return
+        const sameDoc = isSameDoc(capturedId)
+        if (sameDoc) {
+          // 将缓冲区内容写入 store（保留 partial）——双产物也保留
+          // （此前 both 模式丢弃 buffer → 取消后产物 tab 空白，尽管后端保存了 partial）
+          if (!isBoth) {
+            const singleKey = isPolishedOnly ? polishedKey : notesKey
+            const buf = getStreamBuffer(singleKey)
+            if (isPolishedOnly) setCurrentPolishedContent(buf)
+            else setCurrentContent(buf)
+          } else {
+            const nb = getStreamBuffer(notesKey)
+            const pb = getStreamBuffer(polishedKey)
+            if (nb) setCurrentContent(nb)
+            if (pb) setCurrentPolishedContent(pb)
+          }
         }
-        // 将缓冲区内容写入 store（保留 partial）——双产物也保留
-        // （此前 both 模式丢弃 buffer → 取消后产物 tab 空白，尽管后端保存了 partial）
-        if (!isBoth) {
-          const singleKey = isPolishedOnly ? polishedKey : notesKey
-          const buf = getStreamBuffer(singleKey)
-          if (isPolishedOnly) setCurrentPolishedContent(buf)
-          else setCurrentContent(buf)
-        } else {
-          const nb = getStreamBuffer(notesKey)
-          const pb = getStreamBuffer(polishedKey)
-          if (nb) setCurrentContent(nb)
-          if (pb) setCurrentPolishedContent(pb)
-        }
+        // 切走时取消：不保留 buffer（切回时 effect 从服务器加载），但仍要清理
         deleteStreamBuffer(notesKey)
         deleteStreamBuffer(polishedKey)
         if (savedPartial) {
-          addToast('生成已取消，已生成的内容已保留', 'success')
+          if (sameDoc) addToast('生成已取消，已生成的内容已保留', 'success')
           // P1-21：取消时 notes + polished 都可能已保存 partial——两路都刷新版本
           // （此前只刷 notes，polished 的 partial 不可见；getMarkdown 404 返回 null 不 throw）
           Promise.all([getMarkdown(capturedId, 'notes'), getMarkdown(capturedId, 'polished')]).then(([nmd, pmd]) => {
-            if (!isSameDoc(capturedId)) return
             if (useStore.getState().processingTasks[taskKey]) return  // 已重新生成，放弃旧响应
+            // 取消也**落盘了 partial 产物** → 产物位无条件补记（与 `refreshSaved` 同一条
+            // 判据：切走时漏记，切回来就会显示成「尚未生成」）
+            if (nmd) useStore.getState().markArtifact(capturedId, 'notes')
+            if (pmd) useStore.getState().markArtifact(capturedId, 'polished')
+            if (!sameDoc || !isSameDoc(capturedId)) return
             const fresh = [...(nmd?.versions || []), ...(pmd?.versions || [])]
             if (fresh.length > 0) {
               const prev = useStore.getState().markdownVersions
               setMarkdownVersions([...fresh, ...prev.filter(v => !fresh.some(f => f.mode === v.mode))])
             }
-            // 取消也**落盘了 partial 产物** → 同样要补记产物位（见 handleGenerate 里
-            // refreshSaved 的同款注释：不补则切走再切回时新版产物不可见）
-            if (nmd) useStore.getState().markArtifact(capturedId, 'notes')
-            if (pmd) useStore.getState().markArtifact(capturedId, 'polished')
           }).catch(() => {})  // 网络异常忽略，取消态不阻塞 UI
         }
       },
