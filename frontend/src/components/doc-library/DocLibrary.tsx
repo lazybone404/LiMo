@@ -11,9 +11,11 @@
  *
  * ⚠️ 本文件**不持有任何「重开后不该重置」的状态**：面板折叠会卸载组件
  * （SlotLayout 是 `collapsed ? <PanelStrip/> : <Comp/>`），选择集、分批深度、
- * 禁用态全在 store；偏好全在 localStorage。详见 plan「三、状态归属」。
+ * 禁用态全在 store；偏好全在 localStorage。滚动位置由 `viewRef` 持有，
+ * 但它只是「挂载时从 `mbw_docLibView` 读一次」的载体，实际写入直接落 localStorage
+ * （不走 state，避免滚动时逐帧重渲染）。详见 plan「三、状态归属」。
  */
-import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
+import { useState, useMemo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useStore } from '../../store'
 import {
@@ -55,6 +57,7 @@ import {
 } from './useDocQuery'
 import {
   loadDocLibraryPrefs, saveDocLibraryPrefs,
+  loadDocLibraryView, saveDocLibraryView,
   type Density, type DocLibraryPrefs,
 } from './docLibraryPrefs'
 import { useDocSelection } from './useDocSelection'
@@ -157,6 +160,21 @@ export function DocLibrary() {
   /** 筛选浮层开合 —— 提到这里，浮层外的已激活条件 chip 也能把它打开 */
   const [filterOpen, setFilterOpen] = useState(false)
   const { sort, density, groupBy, collapsedGroups } = prefs
+
+  /**
+   * 列表停留位置（滚动 + 分批深度）。与 `prefs` 分开存：它每次滚动都变，
+   * 不能走 `patchPrefs` 的「setState + 整份落盘」路径（见 `docLibraryPrefs`）。
+   * `sig` 把位置绑定到当时的筛选/排序：筛选不持久化，签名变了就不恢复。
+   */
+  const viewRef = useRef(loadDocLibraryView())
+  const scrollElRef = useRef<HTMLDivElement | null>(null)
+  const viewSig = useMemo(() => JSON.stringify([
+    searchQuery, activeType, activeTags, activeTranscribe, activeProduct,
+    activeFolderId, titleFilter, dateFrom, dateTo, sort, groupBy, density,
+  ]), [
+    searchQuery, activeType, activeTags, activeTranscribe, activeProduct,
+    activeFolderId, titleFilter, dateFrom, dateTo, sort, groupBy, density,
+  ])
 
   /**
    * 改一项偏好并**落盘** —— 读写必须成对出现在这里。
@@ -562,10 +580,33 @@ export function DocLibrary() {
   // 深度活在 store 里：面板折叠会卸载组件，留在本地等于「收起再展开，滚到哪全忘了」。
   const limit = useStore(s => s.listLimit)
   const setLimit = useStore(s => s.setListLimit)
-  // 筛选/排序/排列变化时重置——否则用户在新条件下看到的是「上次的加载深度」，像随机截断
+  /**
+   * 恢复上次的分批深度。必须在下面「重置深度」那个 effect **之前声明** ——
+   * 同一轮挂载里 effect 按声明顺序执行，反过来的话重置会把保存的值盖掉。
+   * 只在签名一致时恢复：筛选不持久化，把过滤视图的深度套到全库上是错的。
+   */
+  useLayoutEffect(() => {
+    const v = viewRef.current
+    if (v.sig === viewSig && v.limit > PAGE_SIZE) setLimit(v.limit)
+  }, [viewSig, setLimit])
+  /**
+   * 筛选/排序/排列变化时重置——否则用户在新条件下看到的是「上次的加载深度」，
+   * 像随机截断。首帧不跑（`lastSigRef` 初值 = 当前签名），挂载时交给上面的恢复。
+   * 同时把保存的位置清零，免得下次打开时又滚回旧条件的深处。
+   */
+  const lastSigRef = useRef(viewSig)
   useEffect(() => {
+    if (lastSigRef.current === viewSig) return
+    lastSigRef.current = viewSig
     setLimit(PAGE_SIZE)
-  }, [searchQuery, activeType, activeTranscribe, activeProduct, activeTags, activeFolderId, titleFilter, dateFrom, dateTo, sort, groupBy, setLimit])
+    viewRef.current = { scrollTop: 0, limit: PAGE_SIZE, sig: viewSig }
+    saveDocLibraryView(viewRef.current)
+    if (scrollElRef.current) scrollElRef.current.scrollTop = 0
+  }, [viewSig, setLimit])
+  // 分批深度每次变化都记下来（滚动回调里也会带一次，两处写同一个键，后写覆盖）
+  useEffect(() => {
+    saveDocLibraryView({ ...viewRef.current, limit, sig: viewSig })
+  }, [limit, viewSig])
   const rendered = visible.slice(0, limit)
   const hasMore = limit < visible.length
   /**
@@ -587,7 +628,56 @@ export function DocLibrary() {
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
   /** ⚠️ 引用必须稳定：内联箭头函数会让 React 每次渲染都 `old(null)` → `new(el)`，白刷两轮 */
   const sentinelRef = useCallback((el: HTMLDivElement | null) => setSentinelEl(el), [])
-  const scrollRef = useCallback((el: HTMLDivElement | null) => setScrollEl(el), [])
+  const scrollRef = useCallback((el: HTMLDivElement | null) => {
+    scrollElRef.current = el
+    setScrollEl(el)
+  }, [])
+  /**
+   * 恢复滚动位置。不能只跑一次：首帧可能还在「60 条」或文档尚未拉回，
+   * 容器高度不够时 `scrollTop` 会被浏览器夹紧；`rendered.length` / `limit`
+   * 变化后要再试，直到真正到位或已经到底（文档变少时以到底为准）。
+   */
+  const restoredScrollRef = useRef(false)
+  useLayoutEffect(() => {
+    if (restoredScrollRef.current || !scrollEl) return
+    const v = viewRef.current
+    if (v.sig !== viewSig) { restoredScrollRef.current = true; return }
+    if (v.scrollTop <= 0) { restoredScrollRef.current = true; return }
+    scrollEl.scrollTop = v.scrollTop
+    const max = scrollEl.scrollHeight - scrollEl.clientHeight
+    if (Math.abs(scrollEl.scrollTop - v.scrollTop) < 1 || scrollEl.scrollTop >= max - 1) {
+      restoredScrollRef.current = true
+    }
+  }, [scrollEl, viewSig, rendered.length, limit])
+  /** 滚动位置 200ms 节流落盘；卸载 / 换滚动容器时补最后一次。 */
+  const scrollSaveTimer = useRef<number | null>(null)
+  useEffect(() => {
+    if (!scrollEl) return
+    const flush = () => {
+      saveDocLibraryView({
+        ...viewRef.current,
+        scrollTop: scrollEl.scrollTop,
+        limit: useStore.getState().listLimit,
+      })
+    }
+    const onScroll = () => {
+      viewRef.current.scrollTop = scrollEl.scrollTop
+      if (scrollSaveTimer.current !== null) window.clearTimeout(scrollSaveTimer.current)
+      scrollSaveTimer.current = window.setTimeout(() => {
+        scrollSaveTimer.current = null
+        flush()
+      }, 200)
+    }
+    scrollEl.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      scrollEl.removeEventListener('scroll', onScroll)
+      if (scrollSaveTimer.current !== null) {
+        window.clearTimeout(scrollSaveTimer.current)
+        scrollSaveTimer.current = null
+      }
+      flush()
+    }
+  }, [scrollEl])
   useEffect(() => {
     if (!sentinelEl || !scrollEl || !hasMore) return
     // ⚠️ 必须显式传 `root`：不传时以 **viewport** 为基准，而哨兵在一个 `overflow-y-auto`

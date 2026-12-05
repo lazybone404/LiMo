@@ -71,3 +71,46 @@ export function saveDocLibraryPrefs(prefs: Partial<DocLibraryPrefs>) {
     // 配额超限 / 隐私模式：静默失败（偏好丢失不影响功能）
   }
 }
+
+/**
+ * 列表的「停留位置」—— 滚动到了哪里、已分批加载到第几条。
+ *
+ * ⚠️ 与 `DocLibraryPrefs` **分开存**：它每次滚动都会变，不能走 `patchPrefs`
+ * （那条路径会 `setState` 并整份写盘，滚动时逐帧写 localStorage 没有意义）。
+ * 保存由 `DocLibrary` 的滚动回调节流 200ms 完成，卸载时再补一次。
+ *
+ * ⚠️ `sig` 是保存时的筛选/排序签名：筛选条件**刻意不持久化**（见文件头），
+ * 所以重启后默认视图与保存时的视图可能不是同一份列表 —— 签名不一致就不恢复，
+ * 否则会把「上次在 PDF 筛选里滚到的位置」套到全库列表上。
+ */
+export interface DocLibraryView {
+  scrollTop: number
+  /** 分批渲染深度（已渲染条数）；小于 PAGE_SIZE 或缺失时按 store 默认值 */
+  limit: number
+  sig: string
+}
+
+const VIEW_KEY = 'mbw_docLibView'
+
+const EMPTY_VIEW: DocLibraryView = { scrollTop: 0, limit: 0, sig: '' }
+
+export function loadDocLibraryView(): DocLibraryView {
+  try {
+    const raw = JSON.parse(localStorage.getItem(VIEW_KEY) || '{}')
+    return {
+      scrollTop: Math.max(0, Number(raw.scrollTop) || 0),
+      limit: Math.max(0, Math.floor(Number(raw.limit) || 0)),
+      sig: typeof raw.sig === 'string' ? raw.sig : '',
+    }
+  } catch {
+    return { ...EMPTY_VIEW }
+  }
+}
+
+export function saveDocLibraryView(view: DocLibraryView) {
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify(view))
+  } catch {
+    // 配额超限 / 隐私模式：静默失败（位置丢失不影响功能）
+  }
+}
