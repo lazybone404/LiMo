@@ -12,6 +12,7 @@ from typing import Callable
 from .prompts.notes_styles import (
     VIDEO_NOTE_STYLES,
     DOC_NOTE_STYLES,
+    STYLE_ALIAS,
     normalize_style,
 )
 from .prompts.common import PromptComposer
@@ -1051,12 +1052,16 @@ def build_polish_prompt(
     is_doc = source_type in DOC_SOURCE_TYPES
 
     # ── Polish 不再注入 style 指令 —— 固定忠实整理策略 ──
-    # ⚠️ 豁免元组必须含 `"plain"`——它是 2026-10-05 起的**全局默认档**，
-    # 漏掉的话每次生成整理版都会记一条「Polish style 参数已废弃」的 warning
-    # （无害，但日志里看起来像 bug，会淹掉真问题）。`"none"` 同理：前端
-    # 「无」按钮是合法选择。**这个元组是「预期内会被传进来、但本函数不使用」
-    # 的白名单，不是「哪些风格有效」的校验**——校验在 `routers/generate.py`。
-    if style and style not in ("plain", "detailed", "none"):
+    # ⚠️ 白名单必须取自**风格表的 key 本身**，不能手写枚举：`factual` 2026-11-13
+    # 加进表后，手写元组没跟上，用「平实」风格生成时每次整理版都多一条
+    # 「Polish style 参数已废弃」——无害但日志里看起来像 bug，会淹掉真问题。
+    # `"none"`（前端「无」按钮）与 `STYLE_ALIAS` 的旧 key 也是预期内输入。
+    # **这是「会被传进来、但本函数不使用」的白名单，不是合法性校验**——校验在
+    # `routers/generate.py`。
+    if (style and style != "none"
+            and style not in VIDEO_NOTE_STYLES
+            and style not in DOC_NOTE_STYLES
+            and style not in STYLE_ALIAS):
         logger.warning(
             "Polish style 参数已废弃，当前固定为忠实整理策略，忽略: %s", style)
 

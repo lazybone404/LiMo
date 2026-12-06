@@ -1088,16 +1088,19 @@ def _capture_warnings(fn) -> list[str]:
 
 
 _quiet = _capture_warnings(lambda: [
-    build_polish_prompt("正文", "T", s, "webpage") for s in ("plain", "none", "detailed")
+    build_polish_prompt("正文", "T", s, "webpage")
+    for s in ("plain", "none", "detailed", "factual", "academic", "business", "minimal")
 ])
 _bad = [m for m in _quiet if '已废弃' in m]
-assert not _bad, f'plain/none/detailed 都是预期内的入参，不得刷废弃 warning：{_bad}'
+assert not _bad, f'风格表里的合法档位不得刷废弃 warning（含 factual）：{_bad}'
 # ⚠️ 对照实验：真正过时的档**应该**触发。没有这一条，上面那句在「捕获器根本没
 # 接上」时照样绿——「零命中」与「扫描器没工作」无法区分（#38 / 模式 #54 的配套纪律）。
-_loud = _capture_warnings(lambda: build_polish_prompt("正文", "T", "academic", "webpage"))
+# ⚠️ 这里必须用**风格表里不存在**的 key：`academic` 是合法档位，拿它当对照会
+# 把「白名单漏了 factual」这类真问题锁成预期行为。
+_loud = _capture_warnings(lambda: build_polish_prompt("正文", "T", "not_a_style", "webpage"))
 assert any('已废弃' in m for m in _loud), \
-    '对照实验失败：academic 本应触发废弃 warning——说明捕获器根本没工作'
-print('PASS: plain/none/detailed 不刷废弃 warning（含 academic 对照实验）')
+    '对照实验失败：not_a_style 本应触发废弃 warning——说明捕获器根本没工作'
+print('PASS: 合法风格档不刷废弃 warning（含 factual，对照 not_a_style）')
 
 # ── 8.4 风格档归一 + 白名单：**直调真实实现**（不是复刻表达式）──
 # ⚠️ 这条守的是**归一与校验的先后顺序**：白名单排在 normalize_style 之前时，

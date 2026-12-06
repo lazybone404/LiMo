@@ -295,5 +295,5 @@ PROMPT_VERSION = "26"
 #   `docs/prompts-inventory.md` §15（抽词 prompt 不 bump）同一条：看**产物变了没有**，
 #   不是看「动了几段 prompt」。⚠️ 那次是 `d71afb0` 先漏了本值、下一个提交才补上，
 #   指纹在这里红过一次，说明它确实拦得住人。
-PROMPT_FINGERPRINT = "f90dd18e"
+PROMPT_FINGERPRINT = "1d0b11ba"
 
