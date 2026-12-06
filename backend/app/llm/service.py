@@ -12,7 +12,7 @@ from typing import AsyncGenerator, Awaitable, Callable
 from openai import AsyncOpenAI
 
 from app.core.model_caps import has_capability
-from app.core.model_resolver import resolve_model
+from app.core.model_resolver import resolve_llm_config
 from app.core.provider_defaults import (
     KEYLESS_API_KEY_PLACEHOLDER,
     provider_requires_api_key,
@@ -86,11 +86,13 @@ class LLMService:
     def __init__(self, config: dict, model_id: int | None = None,
                  request_timeout: float = DEFAULT_REQUEST_TIMEOUT):
         # ── 模型解析（以前三个路由各自调 resolve_model）──
-        llm_cfg = dict(config.get("llm", {}))
-        if model_id:
-            resolved = resolve_model(config, model_id)
-            if resolved:
-                llm_cfg.update(resolved)
+        # ⚠️ 必须走 `resolve_llm_config` 而不是只调 `resolve_model`：后者不处理
+        # `model_id is None`（前端的「场景默认」）。此前这条短路让「场景默认模型」
+        # 在生成侧**完全失效** —— 请求不传 model_id 时永远用 `llm` 里的兜底模型，
+        # 且 capabilities 缺省 `["text"]`，思考档位 / PDF 直传 / 图片理解全部被
+        # 误判为不支持。chat 路由自己补了 `scene_models.chat`，generate 没补，
+        # 两条链因此分叉（模式 #54）。
+        llm_cfg = resolve_llm_config(config, model_id)
 
         self.provider = llm_cfg.get("provider", "deepseek")
         self.model = llm_cfg.get("model", {}).get(self.provider, "deepseek-flash")

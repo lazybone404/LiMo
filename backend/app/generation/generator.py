@@ -222,7 +222,8 @@ class Generator:
 
         logger.info("Generating %s...", mode)
         # 档位按产物名决策（mode 即 product：notes/polished），与流式路径同源
-        effort = effort_for(mode, reasoning_effort, self._llm.supports_reasoning)
+        effort = effort_for(mode, reasoning_effort, self._llm.supports_reasoning,
+                            provider=self._llm.provider, model=self._llm.model)
         tokens: dict = {}
         try:
             content = await self._llm.call(
@@ -324,7 +325,8 @@ class Generator:
             # 收成 `"notes"`。改一侧必须同时看另一侧 —— 此前流式侧**根本没有**这个闸门，
             # 而这条注释却写着「与流式路径一致」，于是它既描述不了流式（没有那回事），
             # 又让人不去检查流式（看起来已经一致）。
-            effort = effort_for("notes", reasoning_effort, self._llm.supports_reasoning)
+            effort = effort_for("notes", reasoning_effort, self._llm.supports_reasoning,
+                                provider=self._llm.provider, model=self._llm.model)
             tokens: dict = {}
             try:
                 content = await self._llm.call(
@@ -359,8 +361,10 @@ class Generator:
         # prompt_b → notes（与流式路径 [notes, polished] 的顺序相反）。位置一旦弄混，
         # 就是把笔记的档位配到整理版上——而这里恰好有「曾解包反了导致两产物互换」的历史。
         _supports_reasoning = self._llm.supports_reasoning
-        effort_a = effort_for("polished", reasoning_effort, _supports_reasoning)
-        effort_b = effort_for("notes", reasoning_effort, _supports_reasoning)
+        effort_a = effort_for("polished", reasoning_effort, _supports_reasoning,
+                              provider=self._llm.provider, model=self._llm.model)
+        effort_b = effort_for("notes", reasoning_effort, _supports_reasoning,
+                              provider=self._llm.provider, model=self._llm.model)
         # ⚠️ 两个**独立**的累加器：两路并发跑在同一个 LLMService 实例上，共用一个
         # dict 会把 A 的用量记到 B 头上（而两边都「有数字」，不比没有更容易发现）。
         tokens_a: dict = {}

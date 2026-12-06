@@ -1117,12 +1117,14 @@ async def generate_stream(transcript_id: str, request: Request,
                 _tasks = [
                     asyncio.create_task(_run_product(
                         "notes", notes_prompt,
-                        effort_for("notes", reasoning_effort, llm.supports_reasoning))),
+                        effort_for("notes", reasoning_effort, llm.supports_reasoning,
+                                   provider=llm.provider, model=llm.model))),
                     # 整理版原文是忠实整理任务，无需深度思考——固定低档大幅缩短
                     # DeepSeek 思考静默期（默认 high：复杂任务思考 90s+ 零数据）
                     asyncio.create_task(_run_product(
                         "polished", polished_prompt,
-                        effort_for("polished", reasoning_effort, llm.supports_reasoning))),
+                        effort_for("polished", reasoning_effort, llm.supports_reasoning,
+                                   provider=llm.provider, model=llm.model))),
                 ]
                 # 汇合两路事件流（done/warning/cancelled 各 1 个后退出）。
                 # warning 是 per-product 失败终态（P0-9：原 error 误触发前端 onError 清空双产物 buffer）
@@ -1323,7 +1325,8 @@ async def generate_stream(transcript_id: str, request: Request,
             # 档位决策与双产物分支同源（effort.py）——单产物 mode 就是 product 名。
             # ⚠️ 必须放在 try **之外**：下面的 except TimeoutError 要拿 chunk_timeout
             # 拼超时文案，定义在 try 内的话异常早于赋值时该名未绑定（UnboundLocalError）。
-            effort = effort_for(stream_mode, reasoning_effort, llm.supports_reasoning)
+            effort = effort_for(stream_mode, reasoning_effort, llm.supports_reasoning,
+                                provider=llm.provider, model=llm.model)
             _dd = document is not None
             chunk_timeout = chunk_timeout_for(effort, doc_direct=_dd)
 

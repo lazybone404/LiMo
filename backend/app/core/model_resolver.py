@@ -84,6 +84,26 @@ def resolve_llm_config(config: dict, model_id: int | None = None,
             config, model_id, scene=scene,
         )
 
+    # 能力位兜底：**没有解析到 enabled_models 条目时**（用户没设场景默认，或场景
+    # 指向的模型已被删除），LLMService 会用 `llm` 里的 provider/model 作为实际模型。
+    # 这一对通常正是厂商预设里的模型（默认 deepseek/deepseek-flash），能力位必须
+    # 按同一对去 `llm_models` 预设里查 —— 否则 capabilities 恒为缺省 `["text"]`，
+    # 思考档位（reasoning）、PDF 直传（document）、图片理解（image）全部被误判为
+    # 不支持：前端按 enabled_models 判定「支持」并下发了 reasoning_effort，后端
+    # 却记一条「档位未生效」，而两边都不报错。
+    # ⚠️ 只在**没有** capabilities 时补，不覆盖 `resolve_model` 从 enabled_models
+    # 取到的值（那一层允许用户手工编辑能力位）。
+    if "capabilities" not in llm_config:
+        provider = llm_config.get("provider", "")
+        model_name = (llm_config.get("model") or {}).get(provider, "")
+        preset = next(
+            (m for m in config.get("llm_models", {}).get(provider, [])
+             if m.get("id") == model_name),
+            None,
+        )
+        if preset and preset.get("capabilities"):
+            llm_config["capabilities"] = list(preset["capabilities"])
+
     # 回退 API key
     if provider_requires_api_key(llm_config.get("provider", "")) and not llm_config.get("api_key"):
         from app.routers.model import _get_providers

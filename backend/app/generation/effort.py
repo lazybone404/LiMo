@@ -41,7 +41,8 @@ def chunk_timeout_for(effort: str | None, doc_direct: bool = False) -> float:
     return base
 
 
-def effort_for(product: str, user_tier: str, supports_reasoning: bool) -> str | None:
+def effort_for(product: str, user_tier: str, supports_reasoning: bool,
+               *, provider: str = "", model: str = "") -> str | None:
     """按产物类型与用户档位决定实际下发的 reasoning_effort。
 
     | user_tier      | notes  | polished |
@@ -62,7 +63,12 @@ def effort_for(product: str, user_tier: str, supports_reasoning: bool) -> str | 
     """
     if not supports_reasoning:
         if user_tier in EFFORT_TIERS:
+            # ⚠️ 必须带 provider/model：只说「模型不支持」时，用户看到的唯一线索
+            # 是「我用的是 DeepSeek」——而 DeepSeek 的预设本身就标了 reasoning，
+            # 真正不支持的是**解析到的那个模型条目**（场景默认 / 兜底模型），没有
+            # 模型名就无法判断是配置过期还是能力位缺失。
             log.warning("模型不支持 reasoning_effort，档位设置未生效",
+                        provider=provider or "?", model=model or "?",
                         product=product, tier=user_tier)
         return None
 
