@@ -341,7 +341,7 @@ git config core.hooksPath .githooks
 ### 门禁（提交前跑这个）
 
 ```bash
-bash scripts/check-all            # 全部八项（后端 84s / 2021 用例，前端 26s / 1730 用例，2026-12-05 实测）
+bash scripts/check-all            # 全部八项（后端 60s / 2029 用例，前端 26s / 1730 用例，2026-12-07 实测）
 bash scripts/check-all frontend   # 只改前端时（tsc + lint + vitest）
 bash scripts/check-all backend    # 只改后端时（pytest）
 bash scripts/check-all cli        # 只改 limo_cli / QueryService 时（16 项契约）
@@ -386,7 +386,7 @@ uv run uvicorn main:app --host 127.0.0.1 --port 7413 --reload
 # .py 变更时**不会重载**，对话侧会继续用旧规范而零报错（改了 prompts 却没生效的静默版本）。
 
 # 运行测试：全量走 `bash scripts/check-all backend`；单跑某个文件直接
-# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 144 个文件 / 2021 用例）
+# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 145 个文件 / 2029 用例）
 # ⚠️ 带 `pytest` 标记的四个（2026-10-06 起）必须用 pytest 调用：它们原先顶层是模块级
 # 裸调用，`python tests/x.py` 能跑，但 `pytest tests/` 扫过去**一片绿而根本不产生用例**（假绿）
 pytest tests/test_adapters.py        # 适配器注册 + 路由
@@ -502,7 +502,17 @@ python scripts/check-models.py                     # 联网拉 models.dev
 python scripts/check-models.py --from-file X.json  # 离线（用本地缓存）
 python scripts/check-models.py --new-only          # A 类只看最近 6 个月
 python scripts/check-models.py --provider dashscope
+
+python scripts/probe-models.py                     # 直接问各厂商 /models（读本机 Key，不打印）
+python scripts/probe-models.py --provider deepseek --json
 ```
+
+⚠️ **两者互补，不替代**：`check-models.py` 拉 models.dev（覆盖面广但滞后、口径混用）；
+`probe-models.py` 直接问厂商自己的 `/models`（拿到该渠道**当下真实在售的 id**，Moonshot
+等还带 `context_length` / `supports_*_in` 结构化能力）。后者产出仍是**问题不是答案**：
+A 类只是候选新模型，B 类（预设有、live 没有）可能只是端点不列历史模型；
+**不自动改 `DEFAULT_CONFIG`**，确认官方页后手工更新预设。Key 从 `load_config()` 读取，
+只用于请求头，不打印、不落盘。
 
 ⚠️ **本脚本的产出是「问题」，不是「答案」**——它只说「这条值得去官方页看一眼」，不说「预设错了」。
 models.dev 是社区聚合数据，实测三类问题：口径混用（1000000 vs 1048576，8 条不一致里占 4 条）、
@@ -608,7 +618,7 @@ FastAPI 依赖注入（`app/core/dependencies.py`）提供 `get_store` / `get_co
 
 ### 模型管理
 
-Provider → EnabledModel（能力标签）→ SceneModels（`generate` / `chat` / `image_process`）。`resolve_model()`（`app/core/model_resolver.py`）是唯一模型解析入口，generate/chat/process 统一调用。多模态能力通过 `_PROVIDER_IMAGE_RULES` 按厂商 include/exclude 规则自动检测。**内置厂商 OpenCode Go（2026-08-17）**：OpenAI 兼容网关（**`https://opencode.ai/zen/go/v1`**，chat/completions，`OPENCODE_API_KEY`，Go 订阅/ Zen 按量共用 key）——`PROVIDER_DEFAULTS` 注册 + `llm_models.opencode` 预置 chat-completions 系模型（GPT/Grok 走 Responses API 不互通不预置），Qwen/GLM 高版本标 image 供图片处理/OCR。⚠️ **两条已订正的历史结论**（2026-10-02）：① base_url 原写 `opencode.ai/go/v1` → 实测 **404**，正确端点为 `zen/go/v1`；② 「该网关不实现 `GET /v1/models`」**已证伪**——实测返回 200 且免 key（标准 OpenAI 列表格式，不含 `context_length`），故模型刷新对它是**可用**的，不需要 404 兜底那条路（该分支保留给真正不实现它的自建网关）。`test_connection` 对 404/405 仍用最小 chat 请求兜底验证。
+Provider → EnabledModel（能力标签）→ SceneModels（`generate` / `chat` / `image_process`）。`resolve_model()`（`app/core/model_resolver.py`）是唯一模型解析入口，generate/chat/process 统一调用。⚠️ **已启用模型的能力位在启动时按预设只补不删**（`_sync_enabled_model_caps`，`image` 除外——它是设置页唯一可手动取消的能力位）；否则预设后来给 DeepSeek 加的 `reasoning`/`document` 永远到不了老用户的 `enabled_models` 快照，前后端会一起说「不支持」而零报错。多模态能力通过 `_PROVIDER_IMAGE_RULES` 按厂商 include/exclude 规则自动检测。**内置厂商 OpenCode Go（2026-08-17）**：OpenAI 兼容网关（**`https://opencode.ai/zen/go/v1`**，chat/completions，`OPENCODE_API_KEY`，Go 订阅/ Zen 按量共用 key）——`PROVIDER_DEFAULTS` 注册 + `llm_models.opencode` 预置 chat-completions 系模型（GPT/Grok 走 Responses API 不互通不预置），Qwen/GLM 高版本标 image 供图片处理/OCR。⚠️ **两条已订正的历史结论**（2026-10-02）：① base_url 原写 `opencode.ai/go/v1` → 实测 **404**，正确端点为 `zen/go/v1`；② 「该网关不实现 `GET /v1/models`」**已证伪**——实测返回 200 且免 key（标准 OpenAI 列表格式，不含 `context_length`），故模型刷新对它是**可用**的，不需要 404 兜底那条路（该分支保留给真正不实现它的自建网关）。`test_connection` 对 404/405 仍用最小 chat 请求兜底验证。
 
 **`provider.base_url` 归一化统一走 `app/core/url_utils.py::api_root()`**（2026-10-02）——判据是「**路径是否已含版本段**」而非「是否以 `/v1` 结尾」，因为后者对两家不成立：Google 兼容层 `.../v1beta/openai`（**必须是这个形态**，缺 `/openai` 会打到不存在的原生路径 → 整条 LLM 链路 404）与智谱 `.../api/paas/v4`。⚠️ 该判据此前在 `routers/model.py`（两处）+ `routers/config.py`（一处）**各有副本**，已收敛为唯一入口 + AST 源码守卫（见关键模式 #54）。⚠️ 新增内置 provider 时**不要**再写 `endswith("/v1")` 拼接。
 ### 前端布局与关键模式

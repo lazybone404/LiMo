@@ -159,7 +159,9 @@ def test_context_window_value_matches_preset():
     """预设声明了 context_window 时，解析结果必须就是它（第 2 层优先于第 3 层）"""
     win = resolve_context_window({"enabled_models": []},
                                  provider_id="deepseek", model_name="deepseek-flash")
-    assert win == 1_000_000, f"deepseek-flash 应为 1M，实际 {win}"
+    # 2026-12-07：官方 /v1/models 报 1048576（1 MiB），预设同步；此前的 1000000 是
+    # 「1M」的口头值。
+    assert win == 1_048_576, f"deepseek-flash 应为 1,048,576，实际 {win}"
 
 
 def test_user_custom_beats_preset():
@@ -189,8 +191,8 @@ def test_scene_fallback_resolves_real_model():
         ],
     }
     win = resolve_context_window(cfg, None)   # ← 调用方的真实形态：model_id=None
-    assert win == 1_000_000, \
-        f"scene 回退应解析到 deepseek-flash 的 1M 窗口，实际 {win}（落回第 4 层兜底了？）"
+    assert win == 1_048_576, \
+        f"scene 回退应解析到 deepseek-flash 的 1,048,576 窗口，实际 {win}（落回第 4 层兜底了？）"
 
 
 def test_scene_fallback_respects_scene_arg():

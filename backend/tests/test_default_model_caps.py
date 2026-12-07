@@ -11,6 +11,7 @@
 前端按 enabled_models 判定「支持思考」并下发 `reasoning_effort`，后端却记
 「模型不支持，档位未生效」—— 两边都不报错，用户只看到一条没有模型名的 warning。
 """
+from app.core.config import _sync_enabled_model_caps
 from app.core.model_resolver import resolve_llm_config
 from app.llm.service import LLMService
 
@@ -57,3 +58,33 @@ def test_enabled_model_caps_win_over_preset():
     assert got.get("provider") == "deepseek"
     assert got.get("capabilities") == ["text", "image"], got
     assert not LLMService(cfg).supports_reasoning
+
+
+def test_enabled_model_gets_caps_added_by_newer_preset():
+    """老用户已启用的条目要吃到预设后来新增的能力位（reasoning/document）。"""
+    cfg = {"enabled_models": [
+        {"id": 1, "provider_id": "deepseek", "model_name": "deepseek-flash",
+         "capabilities": ["text"]},
+    ]}
+    _sync_enabled_model_caps(cfg)
+    caps = set(cfg["enabled_models"][0]["capabilities"])
+    assert {"reasoning", "document"} <= caps, caps
+
+
+def test_enabled_model_image_flag_is_not_forced_back():
+    """image 是唯一有 UI 开关的能力位：用户取消后不能被预设回填。"""
+    cfg = {"enabled_models": [
+        {"id": 1, "provider_id": "deepseek", "model_name": "deepseek-flash",
+         "capabilities": ["text"]},
+    ]}
+    _sync_enabled_model_caps(cfg)
+    assert "image" not in cfg["enabled_models"][0]["capabilities"]
+
+
+def test_enabled_model_custom_entry_untouched():
+    cfg = {"enabled_models": [
+        {"id": 9, "provider_id": "custom", "model_name": "my-model",
+         "capabilities": ["text"]},
+    ]}
+    _sync_enabled_model_caps(cfg)
+    assert cfg["enabled_models"][0]["capabilities"] == ["text"]

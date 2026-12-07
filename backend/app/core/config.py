@@ -52,8 +52,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # 引用（≤100MiB），且明确与 deepseek-flash 配合使用 —— 故只标 flash，
             # v4-pro 不标。它走的是 Files 路径（services/deepseek_files.py），
             # 不受 dashscope 那条 14MiB data-uri 闸门约束。
-            {"id": "deepseek-flash",  "name": "V4.1 Flash", "desc": "1M上下文 · 原生多模态 · 快", "capabilities": ["text", "image", "reasoning", "document"], "context_window": 1000000},
-            {"id": "deepseek-v4-pro", "name": "V4 Pro",     "desc": "1M上下文 · 纯文本 · 推理强", "capabilities": ["text", "reasoning"],          "context_window": 1000000},
+            # context_window 2026-12-07 按官方 /v1/models 实测订正：1048576（1 MiB），
+            # 此前写的 1000000 是「1M」的口头值 —— 与 dashscope/google 的幂口径混用同源。
+            {"id": "deepseek-flash",  "name": "V4.1 Flash", "desc": "1M上下文 · 原生多模态 · 快", "capabilities": ["text", "image", "reasoning", "document"], "context_window": 1048576},
+            {"id": "deepseek-v4-pro", "name": "V4 Pro",     "desc": "1M上下文 · 纯文本 · 推理强", "capabilities": ["text", "reasoning"],          "context_window": 1048576},
         ],
         # capabilities 的 "document" = 支持在消息里带 file 块（PDF 直传，见
         # services/doc_understand.py 与 llm/service.py 的 supports_document）。
@@ -77,6 +79,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # 官方页形如 https://help.aliyun.com/zh/model-studio/<模型名小写、点号转连字符>
             # 例：qwen3.7-max → /qwen3-7-max，qwen3-vl-flash → /qwen3-vl-flash（vl 不转）。
             # 每条取值与抓取日期见行尾注释。**改这里的数值前请重新打开该页确认**。
+            # Qwen4（2026-11-16 发布 / 12-04 开源小尺寸），2026-12-07 按官方模型页与
+            # 百炼 /models 实测补入。qwen4-max：1M 上下文、文本/图片/视频输入、
+            # reasoning_effort（low/high/xhigh，max 映射 xhigh）；**document 未查证，不标**。
+            # qwen4-35b-a3b：开放权重 MoE，原生 1M 上下文（模型卡写 1,048,576，
+            # 模型页按 1M 计，与 dashscope 既有口径一致取 1,000,000）。
+            {"id": "qwen4-max",           "name": "Qwen4 Max",           "desc": "视觉+视频 · 旗舰 · 1M",        "capabilities": ["text", "image", "video", "reasoning"], "context_window": 1000000},
+            {"id": "qwen4-35b-a3b",       "name": "Qwen4 35B A3B",       "desc": "开源 MoE · 视觉+视频 · 1M",     "capabilities": ["text", "image", "video", "reasoning"], "context_window": 1000000},
             {"id": "qwen3.8-max",         "name": "Qwen3.8 Max",         "desc": "视觉+视频 · 旗舰 · PDF直传",    "capabilities": ["text", "image", "video", "document"], "context_window": 1000000},
             {"id": "qwen3.8-flash",       "name": "Qwen3.8 Flash",       "desc": "视觉+视频 · PDF直传 · 快",     "capabilities": ["text", "image", "video", "document"], "context_window": 1000000},
             {"id": "qwen3.8-27b",         "name": "Qwen3.8 27B",         "desc": "视觉+视频 · PDF直传 · 开源版", "capabilities": ["text", "image", "video", "document"], "context_window": 1000000},
@@ -469,6 +478,7 @@ def load_config(config_path: str | None = None) -> dict[str, Any]:
     _sync_missing_providers(config)
     _sync_builtin_models(config)
     _sync_llm_model_caps(config)
+    _sync_enabled_model_caps(config)
 
     # ── 凭据回填 + 落盘形态归一（顺序有依赖，勿调换）──
     # ① 把 DPAPI 密钥库里的凭据填回内存（`secrets_ref` 由 save 侧留下）。
@@ -622,6 +632,40 @@ def _sync_llm_model_caps(config: dict):
                     logger.info(
                         "配置同步: 旧模型 %s/%s 标记 %s=%s", prov_id, mid, fld, val
                     )
+
+
+def _sync_enabled_model_caps(config: dict):
+    """把预设后来新增的能力位补进**已启用**的模型条目（只补不删）。
+
+    ⚠️ 为什么需要这一层：`enabled_models` 是用户启用模型时从 `llm_models` 预设
+    **复制**的一份快照，`_sync_llm_model_caps` 只维护预设层。预设后来给 DeepSeek
+    加了 `reasoning` / `document`，老用户已启用的条目不会自动获得 —— 表现是
+    前端看不到思考档位 / PDF 直传入口，而后端按 `enabled_models` 判能力位，
+    两条链一起说「不支持」，零报错。
+
+    ⚠️ **image 位不同步**：它是唯一有 UI 编辑入口的能力位（设置页「多模态」开关）。
+    用户手动取消后每次启动又被补回来，等于那个开关点不动。其余能力位（reasoning /
+    video / document）在设置页是只读展示，按预设补全是安全的。
+    """
+    presets: dict[tuple[str, str], list[str]] = {}
+    for prov_id, models in DEFAULT_CONFIG.get("llm_models", {}).items():
+        for m in models:
+            if m.get("id") and m.get("capabilities"):
+                presets[(prov_id, m["id"])] = list(m["capabilities"])
+
+    for um in config.get("enabled_models", []):
+        if not isinstance(um, dict):
+            continue
+        preset_caps = presets.get((um.get("provider_id"), um.get("model_name")))
+        if not preset_caps:
+            continue
+        user_caps = um.get("capabilities") or []
+        # image 由用户在设置页显式控制，不能按预设回填（见 docstring）。
+        missing = [c for c in preset_caps if c not in user_caps and c != "image"]
+        if missing:
+            um["capabilities"] = user_caps + missing
+            logger.info("配置同步: 已启用模型 %s/%s 能力补全 %s",
+                        um.get("provider_id"), um.get("model_name"), missing)
 
 
 def _sync_missing_providers(config: dict):
