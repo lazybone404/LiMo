@@ -70,3 +70,82 @@ def test_compare_equal_is_clean():
         [{"id": "a", "context_window": 100, "capabilities": ["text"]}],
     )
     assert got == {"new": [], "gone": [], "field_diffs": []}
+
+
+# ── OpenRouter / LiteLLM 元数据 ──────────────────────────────
+
+def test_index_openrouter_normalizes_modalities_and_reasoning():
+    payload = {"data": [{
+        "id": "openai/gpt-test",
+        "context_length": 1050000,
+        "architecture": {"input_modalities": ["text", "image", "file"]},
+        "supported_parameters": ["reasoning_effort", "tools"],
+    }, {
+        "id": "openai/gpt-test:free",   # 计费变体，不参与
+        "context_length": 1,
+    }]}
+    idx = probe.index_openrouter(payload)
+    assert set(idx) == {"openai/gpt-test"}
+    entry = idx["openai/gpt-test"]
+    assert entry["context_window"] == 1050000
+    assert entry["capabilities"] == ["image", "reasoning"]
+    assert entry["file_input"] is True
+
+
+def test_index_litellm_maps_capability_flags():
+    payload = {"anthropic/claude-x": {
+        "max_input_tokens": 200000,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_pdf_input": True,
+    }}
+    idx = probe.index_litellm(payload)
+    entry = idx["anthropic/claude-x"]
+    # max_input_tokens 不是总窗口，单独存；能力位只收 image（reasoning 是候选）
+    assert entry["max_input_tokens"] == 200000
+    assert entry["capabilities"] == ["image"]
+    assert entry["reasoning_candidate"] is True
+    assert entry["file_input"] is True
+
+
+def test_lookup_prefers_explicit_prefix_then_unique_suffix():
+    idx = {"openai/gpt-x": {"context_window": 100},
+           "azure/gpt-y": {"context_window": 200}}
+    assert probe.lookup_openrouter(idx, "openai", "gpt-x")["context_window"] == 100
+    # 前缀表没有的 key，但后缀唯一 → 可用；两个候选一律不猜
+    assert probe.lookup_litellm(idx, "openai", "gpt-y")["context_window"] == 200
+    assert probe.lookup_litellm(idx, "openai", "nope") is None
+
+
+def test_anthropic_dash_ids_match_dotted_source_ids():
+    """Anthropic 直连用连字符、聚合源用点号；不做映射会误报「源里没有」。"""
+    idx = {"anthropic/claude-opus-5.5": {"context_window": 1000000}}
+    assert probe.lookup_openrouter(idx, "anthropic", "claude-opus-5-5") is idx["anthropic/claude-opus-5.5"]
+    assert probe.lookup_litellm(idx, "anthropic", "claude-opus-5-5") is idx["anthropic/claude-opus-5.5"]
+
+
+def test_metadata_diffs_reports_context_caps_and_file_candidate():
+    presets = [{"id": "deepseek-flash", "context_window": 1000000,
+                "capabilities": ["text", "image"]}]
+    or_idx = {"deepseek/deepseek-flash": {
+        "context_window": 1048576, "capabilities": ["image", "reasoning"],
+        "reasoning_candidate": True, "file_input": True,
+    }}
+    llm_idx = {"deepseek/deepseek-flash": {
+        "max_input_tokens": 1048576, "capabilities": ["image"],
+        "reasoning_candidate": True, "file_input": False,
+    }}
+    rows = probe.metadata_diffs("deepseek", presets, or_idx, llm_idx)
+    assert len(rows) == 1
+    fields = rows[0]["fields"]
+    # 只有 OpenRouter 的 context_length 参与总窗口比较；LiteLLM 的 max_input 不混入
+    assert fields["context_window"] == {"preset": 1000000, "openrouter": 1048576}
+    assert fields["capabilities_extra"] == {"openrouter": ["reasoning"]}
+    assert fields["reasoning_candidate"] == {"openrouter": True, "litellm": True}
+    assert fields["file_input_candidate"] == {"openrouter": True}
+
+
+def test_metadata_diffs_clean_when_equal():
+    presets = [{"id": "m", "context_window": 100, "capabilities": ["text", "image"]}]
+    src = {"p/m": {"context_window": 100, "capabilities": ["image"], "file_input": False}}
+    assert probe.metadata_diffs("openai", presets, src, src) == []

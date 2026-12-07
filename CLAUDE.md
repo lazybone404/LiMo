@@ -341,7 +341,7 @@ git config core.hooksPath .githooks
 ### 门禁（提交前跑这个）
 
 ```bash
-bash scripts/check-all            # 全部八项（后端 69s / 2030 用例，前端 26s / 1730 用例，2026-12-07 实测）
+bash scripts/check-all            # 全部八项（后端 63s / 2036 用例，前端 26s / 1730 用例，2026-12-07 实测）
 bash scripts/check-all frontend   # 只改前端时（tsc + lint + vitest）
 bash scripts/check-all backend    # 只改后端时（pytest）
 bash scripts/check-all cli        # 只改 limo_cli / QueryService 时（16 项契约）
@@ -386,7 +386,7 @@ uv run uvicorn main:app --host 127.0.0.1 --port 7413 --reload
 # .py 变更时**不会重载**，对话侧会继续用旧规范而零报错（改了 prompts 却没生效的静默版本）。
 
 # 运行测试：全量走 `bash scripts/check-all backend`；单跑某个文件直接
-# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 145 个文件 / 2030 用例）
+# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 145 个文件 / 2036 用例）
 # ⚠️ 带 `pytest` 标记的四个（2026-10-06 起）必须用 pytest 调用：它们原先顶层是模块级
 # 裸调用，`python tests/x.py` 能跑，但 `pytest tests/` 扫过去**一片绿而根本不产生用例**（假绿）
 pytest tests/test_adapters.py        # 适配器注册 + 路由
@@ -503,8 +503,9 @@ python scripts/check-models.py --from-file X.json  # 离线（用本地缓存）
 python scripts/check-models.py --new-only          # A 类只看最近 6 个月
 python scripts/check-models.py --provider dashscope
 
-python scripts/probe-models.py                     # 直接问各厂商 /models（读本机 Key，不打印）
+python scripts/probe-models.py                     # 厂商 /models + OpenRouter + LiteLLM
 python scripts/probe-models.py --provider deepseek --json
+python scripts/probe-models.py --metadata-only     # 无厂商 Key 也能跑（公共源）
 python scripts/probe-models.py --no-proxy          # 代理软件没开时直连
 ```
 
@@ -513,12 +514,20 @@ python scripts/probe-models.py --no-proxy          # 代理软件没开时直连
 （`WinError 10061`），加 `--no-proxy` 直连即可。**模型刷新/脚本/应用三条链的代理
 结论必须一致**，否则「应用里正常、脚本超时」会被误判成脚本坏了。
 
-⚠️ **两者互补，不替代**：`check-models.py` 拉 models.dev（覆盖面广但滞后、口径混用）；
-`probe-models.py` 直接问厂商自己的 `/models`（拿到该渠道**当下真实在售的 id**，Moonshot
-等还带 `context_length` / `supports_*_in` 结构化能力）。后者产出仍是**问题不是答案**：
-A 类只是候选新模型，B 类（预设有、live 没有）可能只是端点不列历史模型；
-**不自动改 `DEFAULT_CONFIG`**，确认官方页后手工更新预设。Key 从 `load_config()` 读取，
-只用于请求头，不打印、不落盘。
+⚠️ **三者互补，不替代**：`check-models.py` 拉 models.dev（覆盖面广但滞后、口径混用）；
+`probe-models.py` 同时查厂商 `/models`（该渠道**当下真实在售的 id**）、
+OpenRouter `/api/v1/models`（总上下文 / image·video·file 模态 / `reasoning_effort`）
+与 LiteLLM cost map（image·video 模态 / `supports_reasoning`）。三类来源回答的问题不同，
+报告把它们并排列出，**冲突标出、不自动裁决**。
+
+⚠️ **两条口径不能混**：LiteLLM 的 `max_input_tokens` 是**最大输入**，不是总窗口
+（Qwen4 Max 官方 991,808 输入 / 1M 总窗口）；只有 OpenRouter 的 `context_length`
+参与总窗口比较。`document` 位也**不能**从 OpenRouter 的 `file` 模态或 LiteLLM 的
+`supports_pdf_input` 直接采用——那是聚合渠道的能力，不等于直连厂商认 OpenAI `file` 块。
+
+产出仍是**问题不是答案**：A 类只是候选新模型，B 类（预设有、live 没有）可能只是
+端点不列历史模型；**不自动改 `DEFAULT_CONFIG`**，确认官方页后手工更新预设。
+Key 从 `load_config()` 读取，只用于请求头，不打印、不落盘。
 
 ⚠️ **本脚本的产出是「问题」，不是「答案」**——它只说「这条值得去官方页看一眼」，不说「预设错了」。
 models.dev 是社区聚合数据，实测三类问题：口径混用（1000000 vs 1048576，8 条不一致里占 4 条）、
