@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   filterDocs, matchesQuery, sortDocs, buildResultSet, collectTagFacets, countByFolder, groupDocs,
-  type DocFilter,
+  hiddenGroupKeys, type DocFilter,
 } from '../components/doc-library/useDocQuery'
 import { buildFolderTree } from '../components/doc-library/folderTree'
 import type { SearchHit } from '../api/search'
@@ -494,5 +494,19 @@ describe('传入已建好的树（避免同一批 folders 反复建树）', () =
     // `undefined` 显式占住第 4 位（`now`），防止将来给 `now` 换默认值时串位
     expect(groupDocs(TREE_DOCS, 'folder', TREE, undefined, prebuilt))
       .toEqual(groupDocs(TREE_DOCS, 'folder', TREE))
+  })
+})
+
+describe('hiddenGroupKeys：折叠父级藏起来的后代（Shift 区间共用这份判据）', () => {
+  it('收起 tech → 它的全部后代都被隐藏，未分类不受影响', () => {
+    const groups = groupDocs(TREE_DOCS, 'folder', TREE)
+    const hidden = hiddenGroupKeys(groups, ['f:tech'])
+    expect([...hidden].sort()).toEqual(['f:be', 'f:fe', 'f:react'])
+    expect(hidden.has('f:')).toBe(false)
+  })
+
+  it('收起 fe → 只隐藏它的子夹；fe 自己的分组头仍可见', () => {
+    const groups = groupDocs(TREE_DOCS, 'folder', TREE)
+    expect([...hiddenGroupKeys(groups, ['f:fe'])].sort()).toEqual(['f:react'])
   })
 })

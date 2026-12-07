@@ -25,6 +25,7 @@ import {
   restoreTrash,
 } from '../../api/client'
 import { cancelTask } from '../../api/taskManager'
+import { cancelQueued } from '../../lib/task-queue'
 import { linearizeEvidence, stripMarkers } from '../../lib/markdown-markers'
 import { optimisticDoc } from '../../lib/docEntry'
 import { ContextMenu } from '../ui/ContextMenu'
@@ -53,7 +54,8 @@ import { buildFolderTree } from './folderTree'
 import type { HeaderAction } from './GroupHeader'
 import { DocRow, type DocRowActions } from './DocRow'
 import {
-  useDocQuery, countByFolder, collectTagFacets, groupDocs, type DocGroup, type SortKey,
+  useDocQuery, countByFolder, collectTagFacets, groupDocs, hiddenGroupKeys,
+  type DocGroup, type SortKey,
 } from './useDocQuery'
 import {
   loadDocLibraryPrefs, saveDocLibraryPrefs,
@@ -90,6 +92,9 @@ function cancelDocTasks(ids: string[]) {
   const targets = ids.filter(isDocBusy)
   const s = useStore.getState()
   for (const id of targets) {
+    // 排队中的生成没有 AbortController，只 `cancelTask` 摘不掉模块队列 —— 删完文档
+    // 它还会轮到时 `job.run()`，为已删除的 docId 落盘并让文档「复活」。
+    cancelQueued(id + '__generate')
     cancelTask(id)
     s.clearDocTasks(id)
   }
@@ -475,10 +480,14 @@ export function DocLibrary() {
    * ⚠️ 平铺（`grouped === null`）时为空数组：那时没有分组头，用户也选不到文件夹，
    * 区间自然退化（`useDocSelection` 里回退成单点 toggle）。
    */
-  const folderOrder = useMemo(
-    () => (grouped ?? []).filter(g => g.editable && g.ref).map(g => g.ref),
-    [grouped],
-  )
+  const folderOrder = useMemo(() => {
+    // ⚠️ 只含**当前可见**的文件夹组：父级收起时后代分组头不在 DOM 里，Shift 区间
+    // 若仍按 `grouped`（含隐藏后代）切片，会把用户看不见的子夹选进批量删除/移动。
+    const hidden = hiddenGroupKeys(grouped ?? [], collapsedGroups)
+    return (grouped ?? [])
+      .filter(g => g.editable && g.ref && !hidden.has(g.key))
+      .map(g => g.ref)
+  }, [grouped, collapsedGroups])
 
   const {
     selectedIds, selectedFolderIds, hasSelection, setAll: setSelectionAll, toggle: toggleSelect,
@@ -643,12 +652,20 @@ export function DocLibrary() {
     const v = viewRef.current
     if (v.sig !== viewSig) { restoredScrollRef.current = true; return }
     if (v.scrollTop <= 0) { restoredScrollRef.current = true; return }
+    // ⚠️ 文档还没加载时**不能试**：空容器的 scrollHeight 只有骨架高度，
+    // 设 scrollTop 会被夹到底部，而下面「贴底即成功」的判据会把这次夹紧
+    // 误判成「已经恢复完了」—— 用户每次启动都回到顶部，后续文档到达也不再重试。
+    if (!visible.length) return
     scrollEl.scrollTop = v.scrollTop
     const max = scrollEl.scrollHeight - scrollEl.clientHeight
-    if (Math.abs(scrollEl.scrollTop - v.scrollTop) < 1 || scrollEl.scrollTop >= max - 1) {
+    // 贴底只有在「全部文档都已渲染」时才算成功；还有未加载的分批时，
+    // 贴底只是被夹住，等 IntersectionObserver 把 limit 加上来再试。
+    const fullyLoaded = limit >= visible.length
+    if (Math.abs(scrollEl.scrollTop - v.scrollTop) < 1
+        || (fullyLoaded && scrollEl.scrollTop >= max - 1)) {
       restoredScrollRef.current = true
     }
-  }, [scrollEl, viewSig, rendered.length, limit])
+  }, [scrollEl, viewSig, rendered.length, limit, visible.length])
   /** 滚动位置 200ms 节流落盘；卸载 / 换滚动容器时补最后一次。 */
   const scrollSaveTimer = useRef<number | null>(null)
   useEffect(() => {
@@ -816,6 +833,12 @@ export function DocLibrary() {
         const gone = new Set(r.deletedFolderIds || [])
         setDocs(useStore.getState().docs.map(d =>
           gone.has(d.folderId || '') ? { ...d, folderId: '' } : d))
+        // 被删的夹（含后代）不能留在文件夹选择集里：否则批量条一直显示「N 个
+        // 文件夹」，再点删除会对已不存在的 id 反复 404，失败项又被放回选择集。
+        const selected = useStore.getState().selectedFolderIds
+        if ([...selected].some(fid => gone.has(fid))) {
+          setSelectedFolderIds(new Set([...selected].filter(fid => !gone.has(fid))))
+        }
         // 当前筛的夹被删掉（含被当成祖先连带删掉）→ 清筛选，否则列表永远空白
         if (activeFolderId && gone.has(activeFolderId)) setActiveFolderId(null)
         const kids = (r.deletedFolders || 1) - 1
@@ -825,7 +848,8 @@ export function DocLibrary() {
         addToast(getErrorMessage(err), 'error')
       }
     })
-  }, [folderLabel, withFolderBusy, refreshFolders, setDocs, activeFolderId, setActiveFolderId, addToast])
+  }, [folderLabel, withFolderBusy, refreshFolders, setDocs, setSelectedFolderIds,
+      activeFolderId, setActiveFolderId, addToast])
 
   // ── 单条编辑 ──
 
@@ -877,10 +901,16 @@ export function DocLibrary() {
     try {
       const r = await batchTranscripts({ action: 'move', ids, folderId })
       const failed = r.failed || []
+      // 移动成功后这些文档已不在当前视图里，却仍留在选择集 —— 批量条可能连
+      // 「含未显示项」都不提示（当前视图剩余行数 ≥ 选中数时），下一次删除/打标签
+      // 会作用到屏幕外的文档。失败项保留选择，方便直接重试。
+      const failedIds = new Set(failed.map(f => f.id))
+      const keep = new Set([...useStore.getState().selectedIds]
+        .filter(id => !ids.includes(id) || failedIds.has(id)))
+      useStore.getState().setSelectedIds(keep)
       if (failed.length) {
         // ⚠️ **只回滚失败的**：整体 `setDocs(prev)` 会把已经成功移动的那些也退回原处，
         // 而服务端明明改了 —— 用户下次刷新会看到文档「跳回去又跳回来」。
-        const failedIds = new Set(failed.map(f => f.id))
         const before = new Map(prev.map(d => [d.id, d.folderId]))
         setDocs(useStore.getState().docs.map(d =>
           failedIds.has(d.id) ? { ...d, folderId: before.get(d.id) ?? '' } : d))
@@ -893,19 +923,30 @@ export function DocLibrary() {
             if (!ids.includes(id)) return
             groups.set(fid, [...(groups.get(fid) || []), id])
           })
-          try {
-            for (const [fid, groupIds] of groups) {
+          // ⚠️ 按组独立收尾：任一组失败不能让已经回退成功的组停在「移动后」的
+          // 本地状态 —— 那正是「服务端已还原、界面还显示新位置」的静默不一致。
+          const restored = new Set<string>()
+          const failedLabels: string[] = []
+          for (const [fid, groupIds] of groups) {
+            try {
               await batchTranscripts({ action: 'move', ids: groupIds, folderId: fid })
+              for (const id of groupIds) restored.add(id)
+            } catch {
+              failedLabels.push(folderLabel(fid))
             }
-            // 只回填这次移动的 ids：快照里还有全库其它文档，过宽会把撤销期间
+          }
+          if (restored.size) {
+            // 只回填真正回退成功的 ids：快照里还有全库其它文档，过宽会把撤销期间
             // 被别的操作移动过的文档也改回旧值，而服务端并没有改。
             setDocs(useStore.getState().docs.map(d =>
-              ids.includes(d.id) && beforeFolder.has(d.id)
+              restored.has(d.id) && beforeFolder.has(d.id)
                 ? { ...d, folderId: beforeFolder.get(d.id) }
                 : d))
-            refreshFolders()
-          } catch (err) {
-            addToast(`撤销失败：${getErrorMessage(err)}`, 'error')
+          }
+          refreshFolders()
+          if (failedLabels.length) {
+            addToast(`撤销部分失败：${failedLabels.slice(0, 2).join('、')}`
+              + `${failedLabels.length > 2 ? ' 等' : ''}`, 'error')
           }
         }
         addToast(`已移动 ${r.affected} 个到「${folderLabel(folderId)}」`, 'success',
@@ -1054,15 +1095,22 @@ export function DocLibrary() {
           duration: 6000,
           onAction: () => {
             void (async () => {
-              try {
-                // 标签是逐篇异构的，batch 端点只能统一替；撤销用逐篇 PATCH
-                await Promise.all([...beforeTags].map(([id, old]) =>
-                  updateTranscript(id, { tags: old })))
+              // 标签是逐篇异构的，batch 端点只能统一替；撤销用逐篇 PATCH。
+              // ⚠️ allSettled 而不是 all：一篇 404 不该让已还原的那些继续显示新标签。
+              const results = await Promise.allSettled([...beforeTags].map(([id, old]) =>
+                updateTranscript(id, { tags: old })))
+              const restored = new Set<string>()
+              results.forEach((r, i) => {
+                if (r.status === 'fulfilled') restored.add([...beforeTags.keys()][i])
+              })
+              if (restored.size) {
                 setDocs(useStore.getState().docs.map(d =>
-                  beforeTags.has(d.id) ? { ...d, tags: beforeTags.get(d.id)! } : d))
-              } catch (err) {
-                addToast(`撤销失败：${getErrorMessage(err)}`, 'error')
+                  restored.has(d.id) && beforeTags.has(d.id)
+                    ? { ...d, tags: beforeTags.get(d.id)! }
+                    : d))
               }
+              const failed = results.length - restored.size
+              if (failed) addToast(`撤销部分失败：${failed} 篇`, 'error')
             })()
           },
         })

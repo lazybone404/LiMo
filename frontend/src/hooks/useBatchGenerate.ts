@@ -39,6 +39,7 @@ import { useStore } from '../store'
 import { streamGenerate, getMarkdown, listEnabledModels, getErrorMessage } from '../api/client'
 import { registerAbort } from '../api/taskManager'
 import { buildGenOptions, supportsCapability } from '../components/gen-panel/genOptions'
+import { registerBatchRun, unregisterBatchRun } from '../lib/batch-runs'
 import { loadGenPrefs } from '../components/gen-panel/genPrefs'
 import { getTypeMeta, type TypeMeta } from '../components/gen-panel/constants'
 import { toMarkdownMeta } from '../lib/markdownMeta'
@@ -147,6 +148,8 @@ export function useBatchGenerate() {
 
   const cancelledRef = useRef(false)
   const ctrlRef = useRef<AbortController | null>(null)
+  /** 已有一批在跑（含后台继续）—— `open` / `confirm` 都拒绝再开一批。 */
+  const runningRef = useRef(false)
 
   const patch = useCallback((id: string, next: Partial<GenerateItem>) => {
     setItems(prev => prev && prev.map(it => (it.id === id ? { ...it, ...next } : it)))
@@ -169,6 +172,10 @@ export function useBatchGenerate() {
 
   /** 打开确认对话框。零请求。 */
   const open = useCallback((docs: Omit<GenerateItem, 'status' | 'message'>[]) => {
+    if (runningRef.current) {
+      useStore.getState().addToast('上一批生成还在跑，请等它结束或先取消', 'info')
+      return
+    }
     cancelledRef.current = false
     setBackground(false)
     setItems(docs.map(d => ({ ...d, status: 'queued', message: '' })))
@@ -251,6 +258,7 @@ export function useBatchGenerate() {
 
   /** 开始逐个生成。 */
   const confirm = useCallback(async () => {
+    if (runningRef.current) return
     const list = items
     if (!list || !list.length) return
 
@@ -264,6 +272,9 @@ export function useBatchGenerate() {
 
     // 能力位查一次就够：它问的是「当前选中的模型支持什么」，与哪一篇无关。
     // 查不到时按「不支持」处理 —— 少传两个参数，后端走默认值，生成照常进行。
+    // ⚠️ 必须在 await **之前**置位：确认按钮在等待模型列表的网络窗口里仍然可点，
+    // 后一次点击会再进一次 confirm，两个循环共享同一份 items/phase。
+    runningRef.current = true
     const models = await listEnabledModels().catch(() => [])
     const reasoningSupported = supportsCapability(models, prefs.selectedModelId, 'reasoning')
     const hasDocumentModel = supportsCapability(models, prefs.selectedModelId, 'document')
@@ -273,6 +284,12 @@ export function useBatchGenerate() {
     // 本页此刻在跑：面板折叠后重新展开时，恢复入口不能再提供这一批（会跑第二遍）。
     markQueueRunning('generate')
     setPhase('running')
+    // TaskPanel 的「取消全部」通过这里停下整批；它够不到本 hook 的 cancelledRef。
+    // 没有这一步时只能中断当前一篇，下一篇马上又开始。
+    const runKey = registerBatchRun(() => {
+      cancelledRef.current = true
+      ctrlRef.current?.abort()
+    })
 
     let done = 0
     let failed = 0
@@ -348,6 +365,8 @@ export function useBatchGenerate() {
         done++
       }
     } finally {
+      runningRef.current = false
+      unregisterBatchRun(runKey)
       // 收尾**无条件执行**。放在循环后面普通语句里的写法，只要循环体里有一处意料之外的
       // 抛错，`phase` 就永远停在 `running`：对话框出不来结果、快照还写着「在跑」，
       // 恢复入口也不会再出现，而界面上没有任何报错。

@@ -549,3 +549,22 @@ export function groupDocs(
   }
   return [...buckets.values()]
 }
+
+/**
+ * 被折叠父级（含传染）藏起来的分组 key。
+ *
+ * ⚠️ **必须与 `DocList` 的渲染判据同源**：父级收起时，它的整棵子树连分组头都不进
+ * DOM。文件夹 Shift 区间若仍按 `grouped`（含隐藏后代）切片，就会把用户看不见的
+ * 子夹选进 `selectedFolderIds`，随后批量删除/移动会作用到它们。
+ *
+ * 依赖「父一定排在子之前」（`groupDocs` 用 `tree.preorder` 保证），一趟单向前推即可。
+ */
+export function hiddenGroupKeys(groups: DocGroup[], collapsed: string[]): Set<string> {
+  const hidden = new Set<string>()
+  for (const g of groups) {
+    if (g.parentKey && (collapsed.includes(g.parentKey) || hidden.has(g.parentKey))) {
+      hidden.add(g.key)
+    }
+  }
+  return hidden
+}

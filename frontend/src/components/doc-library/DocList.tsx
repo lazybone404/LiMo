@@ -17,6 +17,7 @@ import { useState } from 'react'
 import { FolderInput } from 'lucide-react'
 import type { DocEntry } from '../../store/types'
 import { GroupHeader, type HeaderAction } from './GroupHeader'
+import { hiddenGroupKeys } from './useDocQuery'
 import { SEARCH_LIMIT, type DocGroup } from './useDocQuery'
 
 export interface DocListProps {
@@ -126,15 +127,12 @@ export function DocList({
     const out: React.ReactNode[] = []
     /** 哨兵只放**第一处**截断点：那是用户正盯着的那一屏，后面的组等这一批加载完再接上 */
     let sentinelPlaced = false
-    // ⚠️ 「父级被隐藏 ⇒ 自己也被隐藏」必须沿前序**单向前推**：`groupDocs` 保证父一定
-    // 排在子之前（`tree.preorder`），所以一趟就够。父级收起时它的整棵子树连**分组头**
-    // 都不进 DOM —— 只藏它的行、留着孙子的头，会得到一串悬空的标题。
-    const hidden = new Set<string>()
+    // ⚠️ 「父级被隐藏 ⇒ 自己也被隐藏」沿前序单向前推，**与 Shift 区间选择共用
+    // `hiddenGroupKeys`**：两份实现分叉时，列表能正确隐藏、区间却把看不见的子夹
+    // 选进批量删除名单，而界面完全看不出来。
+    const hidden = hiddenGroupKeys(groups ?? [], collapsedGroups)
     for (const g of groups ?? []) {
-      if (g.parentKey && (collapsedGroups.includes(g.parentKey) || hidden.has(g.parentKey))) {
-        hidden.add(g.key)
-        continue
-      }
+      if (hidden.has(g.key)) continue
       const open = !collapsedGroups.includes(g.key)
       // ⚠️ 收起时**一行都不进 `rows`**：这样 `budget` 也不会被一个折叠的组吃掉
       const rows = open ? g.docs.slice(0, Math.max(0, budget)) : []

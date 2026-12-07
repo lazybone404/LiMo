@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useStore } from '../../store'
-import { submitTask, pendingCount, MAX_CONCURRENT } from '../../lib/task-queue'
+import { submitTask, pendingCount, MAX_CONCURRENT, cancelQueued } from '../../lib/task-queue'
 import { streamGenerate, getMarkdown, listEnabledModels, listProviders, ingestURL, ingestText, ingestFile, processImage, saveEngineBindings, ensureFolderPath, listFolders, listTranscripts, getErrorMessage, type EnabledModel, type Provider, type IngestErrorInfo } from '../../api/client'
 import { registerAbort, unregisterAbort } from '../../api/taskManager'
 import { cancelTask } from '../../api/taskManager'
@@ -150,7 +150,11 @@ export function GenPanel() {
   const isGenerating = docTasks.some(t => t.kind === 'generate')
   const isRetranscribing = docTasks.some(t => t.kind === 'retranscribe')
   const isImageProcessing = docTasks.some(t => t.kind === 'process')
-  const isImporting = docTasks.some(t => t.kind === 'import')
+  // ⚠️ 导入键是 `__import__N__import` / `__queued__import__N`，**从不以 currentDocId
+  // 开头** —— 复用 per-doc 的 `docTasks` 会让它恒为 false（导入按钮不禁用、不清进度、
+  // 顶部取消不出现）。这里按 kind 跨文档扫。
+  const isImporting = Object.values(processingTasks)
+    .some(t => t.kind === 'import' && t.status !== 'failed')
 
   // 导入
   const addDoc = useStore(s => s.addDoc)
@@ -375,17 +379,20 @@ export function GenPanel() {
   const importSeqRef = useRef(0)  // 导入计数器，确保每次导入用独立 key
   // 产物级进度计数：per-taskKey Map（并发生成时互不干扰——单 useRef + 每次生成重置会互踩）
   const productChars = useRef<Map<string, { notes: number; polished: number }>>(new Map())
-  // 并行双产物取消去重：两路各自发 cancelled 事件，只处理第一次
-  const cancelledHandled = useRef(false)
+  // 并行双产物取消去重：两路各自发 cancelled 事件，只处理第一次。
+  // ⚠️ **按 taskKey 分桶**：生成允许两篇并发（MAX_CONCURRENT=2），单例布尔会让
+  // 先到的那篇把另一篇的 onCancelled 也吞掉 —— 后者不清 processingTasks，永久
+  // 停在「生成中」。与 productChars/reasoningBuf 同一条理由。
+  const cancelledHandled = useRef<Set<string>>(new Set())
   // 生成结果状态：error（onError 已报过，onDone 不重复报）/ partial（部分失败，
-  // onDone 报"部分失败"而非"生成完成"）/ ok（全部成功）
-  const genOutcomeRef = useRef<'ok' | 'error' | 'partial'>('ok')
+  // onDone 报"部分失败"而非"生成完成"）/ ok（全部成功）。同样按 taskKey 分桶。
+  const genOutcomeRef = useRef<Map<string, 'ok' | 'error' | 'partial'>>(new Map())
   // 本轮追问建议（勾了「追问卡片」才有）。**它只为一件事存在：和 `done` 触发的
   // `refreshSaved` 抢顺序** —— 追问事件推在 `done` **之后**，而那次 `getMarkdown`
   // 可能在事件之后才 resolve，把刚写进去的 `followUps` 覆盖回 `undefined`（真实竞态）。
   // ref 是两边共享的真相：先到先写、后到的读它补上，两个顺序收敛到同一结果。
   // 每次生成开始时重置为 `null`（上一轮的追问不该粘到这一轮）。
-  const followUpsRef = useRef<string[] | null>(null)
+  const followUpsRef = useRef<Map<string, string[]>>(new Map())
   // 思考链累积：per-taskKey Map（双文档并发生成互不干扰——单 ref + 每次生成重置会
   // 清掉另一文档的思考链，且节流判断产生负数冻结更新）
   const reasoningBuf = useRef<Map<string, { notes: string; polished: string }>>(new Map())
@@ -404,6 +411,15 @@ export function GenPanel() {
     // 取消导入任务 — P2-7：只取消当前 active 那条（并发导入各自独立，不误伤其他）
     if (Object.keys(processingTasks).some(k => k.startsWith('__import__')) && activeImportKeyRef.current) {
       cancelTask(activeImportKeyRef.current)
+    }
+    // 排队中的任务**没有 AbortController**，`cancelTask` 对它们无效；必须从模块队列
+    // 里摘掉，否则轮到时照样 `job.run()` —— 用户看到「已取消」几秒后它又自己开始。
+    for (const key of Object.keys(processingTasks)) {
+      const t = processingTasks[key]
+      if (t.status !== 'queued') continue
+      if (key.startsWith('__queued__import') || key === `${currentDocId}__generate`) {
+        if (cancelQueued(key)) useStore.getState().setProcessing(key, null)
+      }
     }
     // 取消当前文档的所有操作 — abort 网络请求 + 清除 state
     if (currentDocId) {
@@ -836,9 +852,9 @@ export function GenPanel() {
     setError(null); setImportError(null)
     productChars.current.set(taskKey, { notes: 0, polished: 0 })  // 新生成从 0 开始计数
     reasoningBuf.current.set(taskKey, { notes: '', polished: '' })  // 思考链清零（per-taskKey）
-    cancelledHandled.current = false  // 并行双产物两路 cancelled 事件去重
-    genOutcomeRef.current = 'ok'  // 生成结果状态重置
-    followUpsRef.current = null   // 上一轮的追问不能粘到这一轮（见 ref 定义处的说明）
+    cancelledHandled.current.delete(taskKey)  // 并行双产物两路 cancelled 事件去重
+    genOutcomeRef.current.set(taskKey, 'ok')   // 生成结果状态重置
+    followUpsRef.current.delete(taskKey)       // 上一轮的追问不能粘到这一轮
     const doc = useStore.getState().docs.find(d => d.id === capturedId)
     setProcessing(taskKey, { kind: 'generate', title: doc?.title || '' })
 
@@ -982,7 +998,8 @@ export function GenPanel() {
               // 刚写进去的 `followUps` 覆盖回 `undefined`（真实竞态，非理论）。故这里在
               // 赋值前用 ref 补一次：事件到得早 → 这句补回；到得晚 → onFollowUp 自己写。
               const meta = md ? toMarkdownMeta(md) : null
-              if (meta && followUpsRef.current) meta.followUps = followUpsRef.current
+              const wanted = followUpsRef.current.get(taskKey)
+              if (meta && wanted) meta.followUps = wanted
               setMarkdownMeta(meta)
               if (md) {
                 setCurrentContent(md.content)
@@ -1000,20 +1017,21 @@ export function GenPanel() {
         refreshSaved('polished')
         // 切走时不在这篇之外的地方弹完成提示（后台生成照跑，产物位已在上面的
         // `refreshSaved` 里记好）。这里仍要复位 `genOutcomeRef`，免得留给下一篇。
-        if (!isSameDoc(capturedId)) { genOutcomeRef.current = 'ok'; return }
+        if (!isSameDoc(capturedId)) { genOutcomeRef.current.set(taskKey, 'ok'); return }
         // 按结果状态报 Toast——部分失败（polished 超时但 notes 成功）时报
         // "部分失败"而非"生成完成"（此前 warning + done 两个事件 → 双 Toast 矛盾）
-        if (genOutcomeRef.current === 'partial') {
+        const outcome = genOutcomeRef.current.get(taskKey) || 'ok'
+        if (outcome === 'partial') {
           addToast('部分产物生成失败，已完成的部分已保存', 'error')
-        } else if (genOutcomeRef.current === 'error') {
+        } else if (outcome === 'error') {
           // error 已 Toast，不重复报"生成完成"
         } else {
           addToast('生成完成')
         }
-        genOutcomeRef.current = 'ok'
+        genOutcomeRef.current.set(taskKey, 'ok')
       },
       onError(msg, info) {
-        genOutcomeRef.current = 'error'
+        genOutcomeRef.current.set(taskKey, 'error')
         failTask(taskKey, msg)
         productChars.current.delete(taskKey)
         reasoningBuf.current.delete(taskKey)
@@ -1044,7 +1062,9 @@ export function GenPanel() {
           addToast(msg, 'info')
           return
         }
-        if (genOutcomeRef.current === 'ok') genOutcomeRef.current = 'partial'
+        if ((genOutcomeRef.current.get(taskKey) || 'ok') === 'ok') {
+          genOutcomeRef.current.set(taskKey, 'partial')
+        }
         if (!isSameDoc(capturedId)) return
         addToast(msg, 'error')
       },
@@ -1058,7 +1078,7 @@ export function GenPanel() {
         // `version` 为 0 = 后端无法确定产物版本（那里同批会给 error，走到上面那支），
         // 这里只作防御：没有版本号就无处落位，写进去也永远读不到。
         if (!questions.length || version <= 0) return
-        followUpsRef.current = questions
+        followUpsRef.current.set(taskKey, questions)
         // ⚠️ **不能因为用户已切走/切了 tab 就丢弃这批**（2026-10-26 修）：
         // 追问是一次独立 LLM 调用，等它回来的几十秒里切 tab、切文档都是常态。原来这里
         // 首行 `if (!isSameDoc) return`，紧接着又要求 `markdownMeta.mode === 'notes'`
@@ -1074,8 +1094,8 @@ export function GenPanel() {
       },
       onCancelled(savedPartial) {
         // 并行双产物：两路各自发 cancelled 事件 → 只处理第一次（第二次 buffer 已清理）
-        if (cancelledHandled.current) return
-        cancelledHandled.current = true
+        if (cancelledHandled.current.has(taskKey)) return
+        cancelledHandled.current.add(taskKey)
         setProcessing(taskKey, null)
         productChars.current.delete(taskKey)
         reasoningBuf.current.delete(taskKey)
