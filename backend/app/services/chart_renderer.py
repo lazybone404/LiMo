@@ -49,8 +49,15 @@ _FENCE_RE = re.compile(r"```(chart|fig)\s*\n(.*?)\n```", re.DOTALL)
 # 专用围栏标记（供路由层判定「选了图表但没出图」用）
 CHART_FENCE_MARKS = ("```chart", "```fig")
 
-# 画布上限（逻辑像素，方案 §2.4：≤640×640 上限，非固定值）
-MAX_CANVAS = 640.0
+# 画布上限（逻辑像素）。**宽高分开**：2026-12-07 起宽度上限提到 960，高度仍是 640。
+#
+# 为什么只放宽宽度：横向排布（tree 的一排兄弟、grid 的一行多列）在 640 宽下会被
+# `_fit_labels` 截成「通用…」「流…」，七个并列子项时每个只剩 3 个字 —— 图能画出来、
+# 几何全对，但读者看不出节点是什么。960 宽下同样七个 8 字节点可以完整显示。
+# 高度不放宽：竖排超过 640 会触发整图等比缩小，字会先糊；继续用 `_MIN_SCALE` 让
+# 模型拆图，比给一张 960 高的长图更可读。
+MAX_CANVAS_W = 960.0
+MAX_CANVAS_H = 640.0
 
 #: 「用列表代替画图」那一族里**后端根本没有图表算子**的类型（当前 `steps` / `cycle`）。
 #:
@@ -281,7 +288,7 @@ def _process_fig(body: str, assets_dir: str, counter: int) -> tuple[str, int, st
         return alt, counter, None
 
     try:
-        spec = chart_layout.expand(obj, width=int(MAX_CANVAS), height_cap=int(MAX_CANVAS),
+        spec = chart_layout.expand(obj, width=int(MAX_CANVAS_W), height_cap=int(MAX_CANVAS_H),
                                    measure=_font_measure)
     except chart_layout.LayoutError as e:
         logger.info("图表布局失败（%s）→ 替换为失败文本", e)
@@ -381,8 +388,9 @@ def _validate_svg(svg: str) -> tuple[bool, str]:
         w, h = attr if size is None else (max(size[0], attr[0]), max(size[1], attr[1]))
     else:
         w, h = size if size is not None else (None, None)
-    if w is not None and (w > MAX_CANVAS or h > MAX_CANVAS):
-        return False, f"画布超限（{w:.0f}×{h:.0f} > {MAX_CANVAS:.0f}px）"
+    if w is not None and (w > MAX_CANVAS_W or h > MAX_CANVAS_H):
+        return False, (f"画布超限（{w:.0f}×{h:.0f} > "
+                       f"{MAX_CANVAS_W:.0f}×{MAX_CANVAS_H:.0f}px）")
     if not _SHAPE_TAGS_RE.search(sanitized):
         return False, "无可见内容"
     if not _TEXT_TAG_RE.search(sanitized):

@@ -620,16 +620,25 @@ def get_chart_format(source_type: str) -> str:
 
     围栏：```fig（语义 JSON，本函数引导）/ ```chart（手写 SVG，legacy 兜底保留）。
 
-    **三种全展开**（原九种 → 2026-10-11 删 `hchain` / `timeline` → 七种 →
-    2026-10-20 再删 `layers` / `tree` / `sequence` / `quadrant` → 三种）：每种结构
-    各给一行「适用场景 + 可直接改的最小 JSON」。只列名字不够——flash 模型对没见过的
-    结构不会自己拼 schema，最后仍然全用示例里最眼熟的那一种。示例一律取**最小可用**，
-    够模型照改即可，不堆字段。
+    **四种全展开**（原九种 → 2026-10-11 删 `hchain` / `timeline` → 七种 →
+    2026-10-20 再删 `layers` / `tree` / `sequence` / `quadrant` → 三种 →
+    2026-12-07 **恢复 `tree`** → 四种）：每种结构各给一行「适用场景 + 可直接改的
+    最小 JSON」。只列名字不够——flash 模型对没见过的结构不会自己拼 schema，最后仍然
+    全用示例里最眼熟的那一种。示例一律取**最小可用**，够模型照改即可，不堆字段。
 
-    ⚠️ **只留三种的判据是「文本结构能否保真表达这个关系」**（2026-10-20）：
+    ⚠️ **`tree` 为什么回来**：2026-10-20 撤它的理由是「层级/分类用嵌套列表也能保真」。
+    但在「一个上级 + 5~7 个并列子项」这种最常见的形态上，模型会把 tree 结构硬塞进
+    grid 的一行，640px 宽下每个节点被截成三四个字（实测「通用A…」「流…」），
+    连线也挤成阶梯状。渲染器同批把宽度上限提到 960，tree 用共享母线排开子项，
+    同一份内容从「看不清节点」变成完整可读。列表仍可表达层级，但并列项多时
+    **图的结构优势压过「列表也能表达」那条判据**。
+
+    ⚠️ **判据是「文本结构能否保真表达这个关系」**（2026-10-20；`tree` 于 2026-12-07
+    按「并列项多到列表难读」的理由恢复）：
     同一层不会出现第二个节点、也没有回边的，Markdown 列表/嵌套列表就能表达，
     不值得付一整条渲染链（语义 JSON → `chart_layout` 几何 → PIL 出 PNG）。留下的是
-    **列表表达不了**的那三类：
+    **列表表达不了**的三类 + 并列项多到列表吃力的 `tree`：
+      · `tree` —— 一个上级带多个并列下级，子项之间没有连线（分类/模块拆分）
       · `grid` —— 依赖/调用网络（谁能连谁，靠 `edges`）
       · `flowchart` —— 带**分支与汇合**的流程（一个节点出两条线）
       · `state` —— 带判定、**可能有回边**的状态迁移
@@ -640,7 +649,7 @@ def get_chart_format(source_type: str) -> str:
     **无条件注入**的，故这里必须同步删，否则同一篇 prompt 里会出现两条互斥指令）：
       · `hchain` / `timeline` → `steps` / `timeline` 块（2026-10-11）
       · `steps` 之外的单链因果闭合 → `cycle` 块
-      · `layers` / `tree` → 嵌套列表（结构即语义，连块都不必标）
+      · `layers` → 嵌套列表（结构即语义，连块都不必标）；`tree` 已于 2026-12-07 恢复
       · `sequence` → `sequence` 块（消息往来，方向由文字承担）
       · `quadrant` → `quadrant` 块（四格评估，格名承担语义）
     ⚠️ 算子**仍在** `chart_layout` 里（`_LAYOUTS` 十个全部保留）：删的是**引导**，
@@ -681,7 +690,7 @@ def get_chart_format(source_type: str) -> str:
             "  · 「一条线走到底」的步骤 / 先后阶段\n"
             "  · 首尾相接的因果循环\n"
             "  · 分层、包含、目录、分类（谁在谁里面）→ **嵌套列表**\n"
-            "- `layout` **只能是** `grid` / `flowchart` / `state` 这三个值之一。\n"
+            "- `layout` **只能是** `grid` / `flowchart` / `state` / `tree` 这四个值之一。\n"
         )
     else:
         _no_draw = (
@@ -689,20 +698,22 @@ def get_chart_format(source_type: str) -> str:
             "下列情况**不要画图**，用上文「语义块」或普通 Markdown 表达即可——\n"
             "  · 「一条线走到底」的步骤 / 先后阶段 → `steps` / `timeline` 块\n"
             "  · **没有分支的**首尾相接因果循环 → `cycle` 块\n"
-            "  · 分层、包含、目录、分类（谁在谁里面）→ **嵌套列表**，连块都不必标\n"
+            "  · 分层、包含、目录（谁在谁里面，且每层只有一个）→ **嵌套列表**，连块都不必标\n"
             "  · 两方之间有来有回的消息 → `sequence` 块\n"
             "  · 两个维度交叉的四格评估 → `quadrant` 块\n"
-            "- 三种结构，`layout` **只能是** `grid` / `flowchart` / `state` 这三个值之一 ——"
+            "- 四种结构，`layout` **只能是** `grid` / `flowchart` / `state` / `tree` 这四个值之一 ——"
             "上面那几种该用列表表达的关系（steps / timeline / cycle / sequence / quadrant）"
             "**不是布局名**，写进 fig 也画不出图。\n"
         )
     base = (
-        "**图表**：有**分支与汇合**、或**状态之间来回迁移**的复杂关系时，"
+        "**图表**：有**并列从属**、**分支与汇合**、或**状态之间来回迁移**时，"
         "用 ```fig 围栏输出语义 JSON"
         "（后端自动算坐标画图，**你不需要写任何坐标、尺寸或 SVG**）。"
         "每个围栏 = 1 张图，可按内容需要输出 1~N 张。\n"
         + _no_draw +
-        '  · 依赖/调用网络 → {"layout":"grid","rows":[["前端"],["接口层"]],'
+        '  · 一个上级带多个并列下级（子项之间**没有连线**）→ {"layout":"tree",'
+        '"root":{"label":"技术栈","children":[{"label":"前端"},{"label":"后端"},{"label":"数据"}]}}\n'
+        '  · 依赖/调用网络（子项之间有连线）→ {"layout":"grid","rows":[["前端"],["接口层"]],'
         '"edges":[{"from":[0,0],"to":[1,0],"label":"调用"}]}\n'
         '  · 带分支与汇合的流程（一个节点分出两条线、最后汇到一处，'
         '**比如下面的示例**）→ {"layout":"flowchart",'
@@ -719,9 +730,15 @@ def get_chart_format(source_type: str) -> str:
         "- ⚠️ 两者边界：flowchart **只许单向前进** —— 任何一条边指回它自己的上游"
         "（a→b→…→a）就是环，**整张图会被丢弃**；有回边一律改用 state"
         "（state 的示例里就带一条回边）。\n"
+        "- ⚠️ tree 与 grid 的边界：同一个上级下的**并列子项、子项之间没有连线**用 tree"
+        "（分类、模块拆分、并列要点）；子项之间**有依赖/调用关系**才用 grid。"
+        "把 tree 结构硬塞进 grid 的一行会被截字、连线也会挤成一团。\n"
+        "- 连线只画**有关系**的一对节点：并列关系不连边；能从上下/左右位置直接看出的"
+        "先后顺序，也不再另画箭头。\n"
         "- 约束：label ≤8 字；单个围栏的节点 ≤9 个，超过就拆成多个围栏；focus 最多 2 个；"
         "grid 的 [行号,列号] 从 0 起且必须指向 rows 里真实存在的节点；"
-        "flowchart / state 一律用**字符串 id** 互相引用（不要用下标）。\n"
+        "flowchart / state 一律用**字符串 id** 互相引用（不要用下标）；"
+        "tree 的 root 通过嵌套 `children` 组织，子项之间不要再写 edges。\n"
         "- 示例（照改文字）：\n"
         "```fig\n"
         '{"layout":"flowchart","nodes":[{"id":"a","label":"提交","type":"start"},'
@@ -736,11 +753,11 @@ def get_chart_format(source_type: str) -> str:
     # 三种全展开后它退化成「在这三种里优先推荐哪个」——多数来源的引导与 base 重复，
     # 故只在真的能给出差异的来源上写，其余不追加（少一行是一行）。
     if source_type in DOC_SOURCE_TYPES:
-        diff = "章节层级用嵌套列表、处理流程用 flowchart、组件依赖用 grid"
+        diff = "章节层级用嵌套列表、并列分类用 tree、处理流程用 flowchart、组件依赖用 grid"
     elif source_type in ("webpage", "link"):
-        diff = "操作流程用 flowchart、模块依赖用 grid"
+        diff = "一个主题下的并列模块用 tree、操作流程用 flowchart、模块间依赖用 grid"
     elif source_type == "video":
-        diff = "状态变化用 state、对话往来用 `sequence` 块"
+        diff = "一个主题拆成多个并列要点用 tree、状态变化用 state、对话往来用 `sequence` 块"
     else:
         diff = ""
     if not diff:

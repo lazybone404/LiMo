@@ -24,6 +24,7 @@ BG = "#f5f5f5"        # paper 背景
 INK = "#2d3142"       # 主文字/节点描边
 MUTED = "#4f5d75"     # 连线/副文字
 ACCENT = "#eb6c36"    # 强调（focus 节点描边 + 箭头填充）
+ACCENT_TINT = "#fdf1ec"  # 焦点节点浅底（引自此前的参考项目：accent 只上 1–2 个）
 NODE_FILL = "#ffffff"
 
 # PIL 子集外的元素：出现即生成器 bug（详见模块 docstring）
@@ -106,7 +107,7 @@ def _shape_svg(sh: dict) -> str:
             f' stroke-width="{width}"{dash}/>')
 
 
-def _node_shape_svg(n: dict, stroke: str, sw: int) -> str:
+def _node_shape_svg(n: dict, stroke: str, sw: int, fill: str = NODE_FILL) -> str:
     """节点轮廓（形状分发）。**所有形状都内切于外接矩形** ``{x,y,w,h}`` ——
     布局器只算这个矩形，形状与几何解耦（见 chart_layout `_shape_min_w`）。
 
@@ -114,7 +115,7 @@ def _node_shape_svg(n: dict, stroke: str, sw: int) -> str:
     """
     x, y, w, h = n["x"], n["y"], n["w"], n["h"]
     shape = n.get("shape") or "rect"
-    sty = f'fill="{NODE_FILL}" stroke="{stroke}" stroke-width="{sw}"'
+    sty = f'fill="{fill}" stroke="{stroke}" stroke-width="{sw}"'
     if shape == "diamond":
         cx, cy = x + w // 2, y + h // 2
         return f'<polygon points="{cx},{y} {x + w},{cy} {cx},{y + h} {x},{cy}" {sty}/>'
@@ -137,7 +138,9 @@ def _node_svg(n: dict) -> str:
     cx, cy = x + w // 2, y + h // 2
     focus = bool(n.get("focus"))
     stroke, sw = (ACCENT, 2) if focus else (INK, 1)
-    parts = [_node_shape_svg(n, stroke, sw)]
+    # 焦点节点用浅 accent 底，不只描边：参考项目里 accent 只给 1–2 个元素，
+    # 淡底让「哪两个是重点」在一眼扫过时就能看出来，而不必逐个读描边。
+    parts = [_node_shape_svg(n, stroke, sw, ACCENT_TINT if focus else NODE_FILL)]
     label, sub = n.get("label", ""), n.get("sub")
     if not (label or sub):
         return "".join(parts)           # 起止圆点等纯标记节点：只有轮廓，无文字

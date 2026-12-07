@@ -88,6 +88,18 @@ ok, reason = _validate_svg(good_svg)
 assert ok, f'正常尺寸应通过校验: {reason}'
 print('PASS: P0-2 正常尺寸校验通过')
 
+# 2026-12-07：宽度上限提到 960（高度仍 640），横向排布才放得下完整标签。
+# 对照：961 宽必须仍被拦下——只测「900 通过」的话，把上限删掉也能绿。
+wide_ok = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 300" width="900" height="300">
+  <rect x="10" y="10" width="80" height="50" fill="#4A90D9"/><text x="50" y="40" font-size="14">节点 A</text>
+</svg>'''
+ok, reason = _validate_svg(wide_ok)
+assert ok, f'900×300 应通过（宽度上限 960）: {reason}'
+too_wide = wide_ok.replace('viewBox="0 0 900 300" width="900"', 'viewBox="0 0 1000 300" width="1000"')
+ok, reason = _validate_svg(too_wide)
+assert not ok and '画布超限' in reason, f'1000 宽应被拦下: {reason}'
+print('PASS: 宽度上限 960 生效（900 通过 / 1000 拦下）')
+
 # 仅 viewBox、无 width/height（属性缺失 → 回退 viewBox 校验）→ 通过
 vb_only_svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
   <rect x="10" y="10" width="80" height="50" fill="#4A90D9"/><text x="50" y="40" font-size="14">节点 A</text>
@@ -594,5 +606,18 @@ with _mock.patch('app.llm.service.AsyncOpenAI') as _oa:
     _ = _LLMService({'llm': {'api_key': 'sk-test-000', 'provider': 'deepseek'}}).client
     assert _oa.call_args.kwargs['timeout'] == _GEN_TIMEOUT_BASE, '不传时仍是基础档（其余 9 处调用点零影响）'
 print('PASS: request_timeout 落到 client 构造实参（惰性 property 未写死）')
+
+# 2026-12-07：焦点节点补 accent 浅底（参考项目「accent 只给 1–2 个」的做法）。
+# 只描边时焦点在缩略图里几乎看不出来；断言 fill 用 tint 而不是白底。
+from app.services import chart_svg as _chart_svg
+
+_focus_svg = _chart_svg.render_spec_svg({
+    "width": 200, "height": 80, "title_h": 0,
+    "nodes": [{"x": 16, "y": 16, "w": 120, "h": 44,
+               "label": "重点", "focus": True}],
+    "edges": [], "labels": [],
+})
+assert _chart_svg.ACCENT_TINT in _focus_svg, '焦点节点应使用 accent 浅底'
+print('PASS: 焦点节点使用 accent 浅底（不只描边）')
 
 print('Chart renderer tests done')

@@ -271,10 +271,10 @@ assert '```chart' not in cf, '不应再引导手写 SVG 的 chart 围栏'
 # **无条件注入**的，两边都教就是互斥指令。故这里维护的名单是**引导名单**，不是算子名单。
 # ⚠️ **2026-10-20 起再撤四种引导**（层级 / 分类 / 消息流 / 二维评估 → 嵌套列表与新语义块）：
 # 判据统一为「**文本结构能否保真表达这个关系**」，不是复杂度也不是垂直/水平。
-_NOT_EXPOSED = {'branch', 'hchain', 'timeline', 'layers', 'tree', 'sequence', 'quadrant'}
+_NOT_EXPOSED = {'branch', 'hchain', 'timeline', 'layers', 'sequence', 'quadrant'}
 _exposed = [lay for lay in _LAYOUTS if lay not in _NOT_EXPOSED]
-assert len(_exposed) == 3, f'引导给模型的布局应为 3 种，实际 {_exposed}'
-assert '三种结构' in cf, 'prompt 的「三种结构」文案须与引导规模同步'
+assert len(_exposed) == 4, f'引导给模型的布局应为 4 种（含 2026-12-07 恢复的 tree），实际 {_exposed}'
+assert '四种结构' in cf, 'prompt 的「四种结构」文案须与引导规模同步'
 for lay in _exposed:
     assert f'"{lay}"' in cf, f'缺少 layout {lay} 的说明'
 assert '"branch"' not in cf, 'branch 已实现但不暴露给模型（防用上未文档化算子）'
@@ -285,7 +285,8 @@ assert '"branch"' not in cf, 'branch 已实现但不暴露给模型（防用上�
 assert '"hchain"' not in cf, 'hchain 引导已删（线性流程改走语义块 steps）'
 assert '"timeline"' not in cf, 'timeline 引导已删（先后阶段改走语义块 timeline）'
 assert '"layers"' not in cf, 'layers 引导已删（分层/包含用嵌套列表）'
-assert '"tree"' not in cf, 'tree 引导已删（分类/目录用嵌套列表）'
+assert '"tree"' in cf and '"children"' in cf, \
+    'tree 引导必须带可照改的嵌套 children 示例（2026-12-07 恢复）'
 assert '"sequence"' not in cf, 'sequence 引导已删（消息流改走语义块 sequence）'
 assert '"quadrant"' not in cf, 'quadrant 引导已删（四格评估改走语义块 quadrant）'
 assert 'steps' in cf and '不要画图' in cf, '删了引导必须补指路语（否则模型两头都不知道该用哪个）'
@@ -337,9 +338,9 @@ assert 'state' in get_chart_format('video')
 # 只改 base 不动 diff 就是「删了一处留了一处」，而 diff 段短、最容易被跳过。
 for _st in ('video', 'webpage', 'pdf', 'text', 'link'):
     _cf = get_chart_format(_st)
-    for _lay in ('hchain', 'timeline', 'layers', 'tree', 'sequence', 'quadrant'):
+    for _lay in ('hchain', 'timeline', 'layers', 'sequence', 'quadrant'):
         assert f'"{_lay}"' not in _cf, f'来源引导 {_st} 仍推荐 layout {_lay}'
-print(f'PASS: get_chart_format — fig 协议 / {len(_exposed)} 种 layout 引导 / 1~N / 禁坐标 / 无 branch 与六种已撤布局')
+print(f'PASS: get_chart_format — fig 协议 / {len(_exposed)} 种 layout 引导（含 tree）/ 1~N / 禁坐标 / 无 branch 与五种已撤布局')
 
 # 两条围栏路径都在 _ALL_FORMAT_FNS 里挂着（chart 是 format key，与围栏名同源）
 assert 'chart' in _ALL_FORMAT_FNS, 'chart 格式函数应已注册'
@@ -541,8 +542,8 @@ for _block in ("`steps`", "`timeline`", "`cycle`", "`sequence`", "`quadrant`"):
     assert _block not in _comp_chart, \
         f'composite 的图表说明不得引用 {_block}——它没见过那套标记规范，' \
         '照抄块名等于教它写一个没有定义过的语法'
-assert "`grid`" in _comp_chart and "`flowchart`" in _comp_chart and "`state`" in _comp_chart, \
-    '三种布局的引导两条来源共用，不能一起删掉'
+assert all(f"`{_lay}`" in _comp_chart for _lay in ("grid", "flowchart", "state", "tree")), \
+    '四种布局的引导两条来源共用，不能一起删掉'
 _pdf_chart = get_chart_format("pdf")
 for _block in ("`steps`", "`timeline`", "`cycle`", "`sequence`", "`quadrant`"):
     assert _block in _pdf_chart, \
