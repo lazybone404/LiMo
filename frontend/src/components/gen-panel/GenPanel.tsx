@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useStore } from '../../store'
 import { submitTask, pendingCount, MAX_CONCURRENT, cancelQueued } from '../../lib/task-queue'
-import { streamGenerate, getMarkdown, listEnabledModels, listProviders, ingestURL, ingestText, ingestFile, processImage, saveEngineBindings, ensureFolderPath, listFolders, listTranscripts, getErrorMessage, type EnabledModel, type Provider, type IngestErrorInfo } from '../../api/client'
+import { streamGenerate, getMarkdown, listEnabledModels, listProviders, ingestURL, ingestText, ingestFile, processImage, saveEngineBindings, ensureFolderPath, listFolders, getErrorMessage, type EnabledModel, type Provider, type IngestErrorInfo } from '../../api/client'
 import { registerAbort, unregisterAbort } from '../../api/taskManager'
 import { cancelTask } from '../../api/taskManager'
 import { isJobActive } from '../../store/jobsSlice'
@@ -571,10 +571,9 @@ export function GenPanel() {
         // 界面上看起来「根本没进文件夹 / 没打标签」，而服务端其实已经写好了。
         if (newIds.length || dupIds.length) {
           try {
-            const [folders, docs] = await Promise.all([listFolders(), listTranscripts()])
-            const store = useStore.getState()
-            if (Array.isArray(folders)) store.setFolders(folders)
-            if (Array.isArray(docs)) store.setDocs(docs)
+            const folders = await listFolders()
+            if (Array.isArray(folders)) useStore.getState().setFolders(folders)
+            await useStore.getState().refreshDocsFromServer()
           } catch {
             // 刷新失败不回滚导入结论：下次切到文档库会重新拉取
           }

@@ -33,7 +33,6 @@ import type { StateCreator } from 'zustand'
 import {
   cancelJob as cancelJobApi, dismissJob as dismissJobApi, getJob, listJobs, type JobInfo,
 } from '../api/jobs'
-import { listTranscripts } from '../api/transcripts'
 import { getMarkdown } from '../api/client'
 import { toMarkdownMeta } from '../lib/markdownMeta'
 import type { Store } from './types'
@@ -94,7 +93,7 @@ export const createJobsSlice: StateCreator<Store, [], [], JobsSlice> = (set, get
     const id = typeof result.id === 'string' ? result.id : ''
     if (!id || get().docs.some(d => d.id === id)) return
     try {
-      set({ docs: await listTranscripts() })
+      await get().refreshDocsFromServer()
     } catch {
       // 拉不到列表就别报「完成」：用户点进去会找不到那篇。
       return
@@ -156,7 +155,7 @@ export const createJobsSlice: StateCreator<Store, [], [], JobsSlice> = (set, get
     }
 
     try {
-      set({ docs: await listTranscripts() })
+      await get().refreshDocsFromServer()
     } catch {
       return
     }

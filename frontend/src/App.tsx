@@ -12,7 +12,7 @@ import { ActivityBar } from './components/ui/ActivityBar'
 import { SearchBar } from './components/ui/SearchBar'
 import { ThemeToggle } from './components/ui/ThemeToggle'
 import { ShortcutHelpDialog } from './components/ui/ShortcutHelpDialog'
-import { fetchCapabilities, listTranscripts, listFolders, getMarkdown, getTranscript } from './api/client'
+import { fetchCapabilities, listFolders, getMarkdown, getTranscript } from './api/client'
 import { isDesktop } from './api/update'
 import { getUpdatePrefs, markNotified, shouldAutoCheck } from './lib/update-prefs'
 import { startHealthPoll } from './lib/health'
@@ -133,7 +133,6 @@ function UpdateNudge({ onOpen }: { onOpen: () => void }) {
 export default function App() {
   const aiVisible = useStore(s => s.aiVisible)
   const setCapabilities = useStore(s => s.setCapabilities)
-  const setDocs = useStore(s => s.setDocs)
   const setFolders = useStore(s => s.setFolders)
   // 设置页停在哪一栏；`null` = 没打开。
   // ⚠️ 用它取代布尔值，是因为「发现新版本 → 去更新」要直接落到「通用」那一栏 ——
@@ -281,8 +280,7 @@ export default function App() {
           useStore.getState().addToast('加载文件夹失败，文档归类可能显示不完整', 'error')
         }
       })
-      listTranscripts().then(docs => {
-      setDocs(docs)
+      useStore.getState().refreshDocsFromServer().then(docs => {
       // 恢复上次选中的文档和视图
       try {
         const lastId = localStorage.getItem('mbw_lastDocId')

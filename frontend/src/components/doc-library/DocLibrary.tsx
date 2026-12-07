@@ -20,7 +20,7 @@ import { createPortal } from 'react-dom'
 import { useStore } from '../../store'
 import {
   updateTranscript, exportBatch, getErrorMessage,
-  listFolders, listTranscripts, createFolder, renameFolder, moveFolder, deleteFolder, batchTranscripts,
+  listFolders, createFolder, renameFolder, moveFolder, deleteFolder, batchTranscripts,
   ensureFolderPath, getMarkdown,
   restoreTrash,
 } from '../../api/client'
@@ -731,8 +731,10 @@ export function DocLibrary() {
 
   /** 重新拉全量文档列表 —— 只在「服务端行为与预期不符」时兜底用，不是常规路径 */
   const refreshDocs = useCallback(async () => {
-    try { setDocs(await listTranscripts()) } catch { /* 保持本地视图，比清空好 */ }
-  }, [setDocs])
+    // `refreshDocsFromServer` 会在响应过期（期间有本地写入 / 已有更新请求）时
+    // 丢弃它，不再用旧快照整份覆盖乐观移动/改名。
+    try { await useStore.getState().refreshDocsFromServer() } catch { /* 保持本地视图，比清空好 */ }
+  }, [])
 
   /** 文件夹 id → 展示**路径**（toast 用；'' = 未分类）。
    *  ⚠️ 用路径不用裸名：文件夹允许重名，`技术 › 前端` 与 `生活 › 前端` 在 toast 里

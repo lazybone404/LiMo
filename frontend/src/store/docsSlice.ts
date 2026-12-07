@@ -18,6 +18,7 @@
 import type { StateCreator } from 'zustand'
 import type { Store, DocEntry, FolderEntry } from './types'
 import { pushRecentDoc } from '../lib/recent-docs'
+import { listTranscripts } from '../api/transcripts'
 
 /** 首次渲染的行数；到底部哨兵可见时每次追加这么多（组件与 store 共用同一常量来源） */
 export const PAGE_SIZE = 60
@@ -144,6 +145,8 @@ export interface DocsSlice {
   cancelTabChange: () => void
 
   setDocs: (docs: DocEntry[]) => void
+  /** 全量刷新，丢弃过期响应（判据见 `_docsRevision`）；返回原始列表供调用方恢复选中 */
+  refreshDocsFromServer: () => Promise<DocEntry[]>
   setFolders: (folders: FolderEntry[]) => void
   addDoc: (doc: DocEntry) => void
   /** 补记「这篇已有某产物」（生成/解读落盘后调用）——见实现处的两条守卫 */
@@ -159,6 +162,18 @@ export interface DocsSlice {
   setActiveTranscribe: (v: '' | 'pending' | 'done') => void
   setActiveProduct: (v: '' | 'none' | 'notes') => void
 }
+
+/**
+ * `docs` 的本地修订号 —— 每次写入（含服务端刷新、乐观更新、补记产物位）都 +1。
+ *
+ * 全量刷新必须在**发请求前**记下它，响应回来后再比：期间只要发生过任何本地写入，
+ * 这份响应就已经过期，直接丢弃。没有它时 `setDocs(await listTranscripts())` 会用
+ * 一个更早的快照覆盖乐观移动/改名，用户看到文档「跳回原文件夹」，而服务端已改。
+ */
+let _docsRevision = 0
+export function docsRevision(): number { return _docsRevision }
+/** 全量刷新的请求序号：同一时刻只允许最新一次落盘。 */
+let _docsRefreshSeq = 0
 
 export const createDocsSlice: StateCreator<Store, [], [], DocsSlice> = (set, get) => ({
   docs: [], folders: [], currentDocId: null,
@@ -182,14 +197,23 @@ export const createDocsSlice: StateCreator<Store, [], [], DocsSlice> = (set, get
   pendingOpenMode: null,
   pendingClose: null,
 
-  setDocs: (docs) => set({ docs }),
+  setDocs: (docs) => { _docsRevision++; set({ docs }) },
+  refreshDocsFromServer: async () => {
+    const mine = ++_docsRefreshSeq
+    const rev = _docsRevision
+    const docs = await listTranscripts()
+    // 期间有更新请求发起，或发生过任何本地写入 → 这份快照已过期，直接丢弃。
+    if (mine === _docsRefreshSeq && rev === _docsRevision) get().setDocs(docs)
+    return docs
+  },
   setFolders: (folders) => set({ folders }),
   // 按 id 覆盖，**不是无条件前插**：同一篇文档可能由两条路先后插入（合成流活着时
   // `onDone` 先插一次，`jobsSlice` 的终态补偿又插一次 —— 两条路各自都可能先到）。
   // 无条件前插的结果是列表里出现两条同 id 的记录，点哪条都打开同一篇。
-  addDoc: (doc) => set(s => ({
-    docs: [doc, ...s.docs.filter(d => d.id !== doc.id)],
-  })),
+  addDoc: (doc) => set(s => {
+    _docsRevision++
+    return { docs: [doc, ...s.docs.filter(d => d.id !== doc.id)] }
+  }),
   /**
    * 就地补记「这篇已有某产物」——生成 / EPUB 解读刚落盘时调用（**服务端确认存在后**才调）。
    *
@@ -211,6 +235,7 @@ export const createDocsSlice: StateCreator<Store, [], [], DocsSlice> = (set, get
     const docs = s.docs.slice()
     // 排序与后端同源（`get_artifact_modes` 用 `sorted`）——免得两处顺序不同，比对时误判
     docs[i] = { ...d, modes: [...d.modes, mode].sort() }
+    _docsRevision++
     return { docs }
   }),
   selectDoc: (id) => {
