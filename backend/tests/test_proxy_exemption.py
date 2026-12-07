@@ -250,6 +250,19 @@ def test_configure_proxy_writes_both_channels(monkeypatch):
     assert proxy_for("https://www.bilibili.com/x", PROXY) == PROXY
 
 
+def test_configure_proxy_from_config_reads_fetch(monkeypatch):
+    """脚本与后端启动共用的入口：fetch.proxy / fetch.proxy_bypass 都要被读到。"""
+    from app.core import net
+    seen: dict = {}
+    monkeypatch.setattr(net, "apply_proxy_env",
+                        lambda proxy, environ=None: seen.__setitem__("proxy", proxy))
+    net.configure_proxy_from_config({"fetch": {"proxy": PROXY,
+                                               "proxy_bypass": ["example.cn"]}})
+    assert seen["proxy"] == PROXY
+    assert proxy_for("https://a.example.cn/x", PROXY) is None
+    assert proxy_for("https://api.openai.com/v1/models", PROXY) == PROXY
+
+
 def test_merge_no_proxy_accepts_explicit_bypass():
     assert merge_no_proxy("", ["a.com"]) == "localhost,127.0.0.1,::1,0.0.0.0,a.com"
 
@@ -259,12 +272,14 @@ def test_merge_no_proxy_accepts_explicit_bypass():
 def test_main_configures_proxy():
     """把逻辑抽成函数后，**得有人调它** —— 少这一步等于豁免表根本没生效。
 
-    ⚠️ 断言的是 `configure_proxy(` 而不是 `apply_proxy_env(`（2026-11-03 起）：
-    main.py 改成调前者，这样直连域名那半也一并装上。留着旧断言会让「只装了
-    环境变量通道」的实现一路绿着 —— 而 B 站下载仍走代理。
+    ⚠️ 断言的是 `configure_proxy_from_config(`（2026-12-07 起）：
+    main.py 与 scripts/probe-models.py / check-models.py 共用这一条入口，从整份
+    config 取 fetch.proxy / fetch.proxy_bypass。留着旧断言会让「只装了环境变量
+    通道」或「脚本没接代理」的实现一路绿着 —— 而 B 站下载仍走代理、脚本仍直连超时。
     """
     src = (pathlib.Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
-    assert "configure_proxy(" in src, "main.py 必须调用 configure_proxy 装上豁免表 + 直连域名"
+    assert "configure_proxy_from_config(" in src, \
+        "main.py 必须调用 configure_proxy_from_config 装上豁免表 + 直连域名"
 
 
 def test_config_route_applies_proxy_on_save():

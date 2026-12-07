@@ -341,7 +341,7 @@ git config core.hooksPath .githooks
 ### 门禁（提交前跑这个）
 
 ```bash
-bash scripts/check-all            # 全部八项（后端 60s / 2029 用例，前端 26s / 1730 用例，2026-12-07 实测）
+bash scripts/check-all            # 全部八项（后端 69s / 2030 用例，前端 26s / 1730 用例，2026-12-07 实测）
 bash scripts/check-all frontend   # 只改前端时（tsc + lint + vitest）
 bash scripts/check-all backend    # 只改后端时（pytest）
 bash scripts/check-all cli        # 只改 limo_cli / QueryService 时（16 项契约）
@@ -386,7 +386,7 @@ uv run uvicorn main:app --host 127.0.0.1 --port 7413 --reload
 # .py 变更时**不会重载**，对话侧会继续用旧规范而零报错（改了 prompts 却没生效的静默版本）。
 
 # 运行测试：全量走 `bash scripts/check-all backend`；单跑某个文件直接
-# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 145 个文件 / 2029 用例）
+# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 145 个文件 / 2030 用例）
 # ⚠️ 带 `pytest` 标记的四个（2026-10-06 起）必须用 pytest 调用：它们原先顶层是模块级
 # 裸调用，`python tests/x.py` 能跑，但 `pytest tests/` 扫过去**一片绿而根本不产生用例**（假绿）
 pytest tests/test_adapters.py        # 适配器注册 + 路由
@@ -505,7 +505,13 @@ python scripts/check-models.py --provider dashscope
 
 python scripts/probe-models.py                     # 直接问各厂商 /models（读本机 Key，不打印）
 python scripts/probe-models.py --provider deepseek --json
+python scripts/probe-models.py --no-proxy          # 代理软件没开时直连
 ```
+
+⚠️ **两个脚本都吃应用的 `fetch.proxy`**（`configure_proxy_from_config`，与后端启动同源）：
+境外厂商走代理、`fetch.proxy_bypass` 里的国内域名直连。代理软件没开时连接会被拒绝
+（`WinError 10061`），加 `--no-proxy` 直连即可。**模型刷新/脚本/应用三条链的代理
+结论必须一致**，否则「应用里正常、脚本超时」会被误判成脚本坏了。
 
 ⚠️ **两者互补，不替代**：`check-models.py` 拉 models.dev（覆盖面广但滞后、口径混用）；
 `probe-models.py` 直接问厂商自己的 `/models`（拿到该渠道**当下真实在售的 id**，Moonshot

@@ -290,6 +290,21 @@ def render(our: dict, source: dict, src_desc: str, new_since: date | None) -> st
     return "\n".join(L)
 
 
+def _apply_proxy() -> None:
+    """把应用里的代理设置应用到本进程（与后端启动同一条规则）。
+
+    ⚠️ 不调这句时 scripts 一律直连：应用里模型刷新正常、脚本却拉不到
+    models.dev —— 同一台机器两条链结论不同，而脚本不会提示它没走代理。
+    """
+    try:
+        sys.path.insert(0, str(ROOT / "backend"))
+        from app.core.config import load_config
+        from app.core.net import configure_proxy_from_config
+        configure_proxy_from_config(load_config())
+    except Exception as e:  # noqa: BLE001 —— 代理不是本脚本的硬依赖
+        print(f"⚠️  代理配置未应用（按直连继续）：{e}", file=sys.stderr)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="核对模型预设 vs models.dev")
     ap.add_argument("--from-file", metavar="PATH",
@@ -298,7 +313,12 @@ def main() -> int:
                     help="A 类只列最近 6 个月发布的")
     ap.add_argument("--provider", help="只看某一家（LiMo 的 provider id，如 dashscope）")
     ap.add_argument("--json", action="store_true", help="输出 JSON 而非报告")
+    ap.add_argument("--no-proxy", action="store_true",
+                    help="忽略配置里的代理（代理软件没开时用）")
     args = ap.parse_args()
+
+    if not args.from_file and not args.no_proxy:
+        _apply_proxy()
 
     try:
         source, desc = load_source(args.from_file)

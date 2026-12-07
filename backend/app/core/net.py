@@ -197,6 +197,17 @@ def apply_proxy_env(proxy: str, environ=None) -> None:
     env["no_proxy"] = merged
 
 
+def configure_proxy_from_config(config: dict) -> None:
+    """从整份 config 取 `fetch.proxy` / `fetch.proxy_bypass` 并应用。
+
+    脚本（`scripts/probe-models.py` / `check-models.py`）与后端启动共用这一份：
+    前者原先不调任何代理设置，表现是「应用里能刷新模型、脚本直连超时」——同一台
+    机器、同一把 Key，两条链的结论不同，且脚本不会提示它没走代理。
+    """
+    fetch = config.get("fetch") or {}
+    configure_proxy(fetch.get("proxy", ""), fetch.get("proxy_bypass"))
+
+
 def configure_proxy(proxy: str, bypass=None, environ=None) -> None:
     """设置代理 + 直连域名规则 —— **启动时与保存配置后各调一次**。
 

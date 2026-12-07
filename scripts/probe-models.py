@@ -7,6 +7,10 @@
     python scripts/probe-models.py --provider deepseek
     python scripts/probe-models.py --json          # 机器可读
     python scripts/probe-models.py --timeout 15
+    python scripts/probe-models.py --no-proxy      # 代理软件没开时直连
+
+代理：读应用的 `fetch.proxy` / `fetch.proxy_bypass`（与后端启动同一条规则），
+境外厂商走代理、国内直连域名豁免；`--no-proxy` 跳过代理。
 
 定位（先读这段）:
     与 `check-models.py` **互补，不替代**：
@@ -34,6 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.core.config import DEFAULT_CONFIG, load_config  # noqa: E402
+from app.core.net import configure_proxy_from_config  # noqa: E402
 from app.core.provider_defaults import default_base_url  # noqa: E402
 from app.core.url_utils import api_root  # noqa: E402
 from app.routers.model import _get_providers  # noqa: E402
@@ -146,6 +151,8 @@ def main() -> int:
     ap.add_argument("--provider", default="", help="只探测一个厂商 id")
     ap.add_argument("--json", action="store_true", help="机器可读输出")
     ap.add_argument("--timeout", type=float, default=20.0)
+    ap.add_argument("--no-proxy", action="store_true",
+                    help="忽略配置里的代理（代理软件没开时用）")
     args = ap.parse_args()
 
     try:
@@ -153,6 +160,11 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 —— 脚本自身出错用 2
         print(f"读取配置失败：{e}", file=sys.stderr)
         return 2
+
+    # 与后端启动同一条代理规则：境外厂商走 fetch.proxy，国内直连域名自动豁免。
+    # 不调这一句时脚本一律直连 —— 应用里刷新模型正常、脚本却超时，两条链结论不同。
+    if not args.no_proxy:
+        configure_proxy_from_config(config)
 
     providers = _provider_map(config)
     presets_all = DEFAULT_CONFIG.get("llm_models", {})

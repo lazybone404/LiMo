@@ -331,9 +331,10 @@ async def startup():
     # 豁免表（回环地址 + 直连域名）与合成逻辑都在 app/core/net.py::configure_proxy。
     # ⚠️ **无条件调用**：`proxy` 为空时也要跑，否则「用户只改了直连域名」不会生效
     #    （模块级规则由它写入；环境变量那半在空代理下本就是 no-op）。
-    _fetch = config.get("fetch", {}) or {}
-    from app.core.net import configure_proxy
-    configure_proxy(_fetch.get("proxy", ""), _fetch.get("proxy_bypass"))
+    # 用 `configure_proxy_from_config` 而不是在这里拆 fetch 字段：开发期脚本
+    # （probe-models / check-models）也要同一条规则，拆两处必然有一处忘调。
+    from app.core.net import configure_proxy_from_config
+    configure_proxy_from_config(config)
 
     _init_logging(config)
     init_request_id_logging()  # 注入 RequestID 过滤器
