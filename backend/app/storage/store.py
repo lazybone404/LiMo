@@ -235,6 +235,17 @@ def _unique_tx_id(seed: str, taken: set[str]) -> str:
     return f"tr_{uuid4().hex[:12]}"
 
 
+class DuplicateSourceURL(Exception):
+    """同一 `sourceUrl` 已被另一个文档目录占用（并发导入的第二个请求）。
+
+    带上已存在的那条索引 entry，调用方据此返回 `duplicate_url` 并指向原文档。
+    """
+
+    def __init__(self, entry: dict):
+        self.entry = entry
+        super().__init__(entry.get("title", ""))
+
+
 class Store:
     """单用户文件系统存储。v2 统一索引。"""
 
@@ -900,8 +911,15 @@ class Store:
                         return d
         return None
 
-    def _get_or_create_doc_dir(self, tx_id: str, title: str) -> Path:
-        """获取已有或创建新文档目录。冲突时循环重试（追加序号）。"""
+    def _get_or_create_doc_dir(self, tx_id: str, title: str, source_url: str = "") -> Path:
+        """获取已有或创建新文档目录。冲突时循环重试（追加序号）。
+
+        `source_url` 非空时，在**锁内**先查同 URL 的条目：导入流程在拿到适配器
+        结果后就建目录 + 占位，而 `save_transcript` 要等封面下载等多个 await 之后
+        才写 `sourceUrl`。此前占位条目不携带 URL，第二个并发导入的
+        `find_by_url` 看不到它 → 两条都往下走，最终出现两篇同 URL 文档，且第二篇
+        在后续 URL 去重里永远隐身。锁内检查 + 占位带 URL 把窗口关掉。
+        """
         existing = self.get_doc_dir(tx_id)
         if existing:
             return existing
@@ -912,23 +930,29 @@ class Store:
         base = f"{sanitized}-{tx_id[-6:]}"
         dir_name = base
         d = self.root / dir_name
-        for i in range(5):
-            try:
-                d.mkdir(parents=True)
-                break
-            except FileExistsError:
-                dir_name = f"{base}_{i + 1}"
-                d = self.root / dir_name
-        else:
-            dir_name = f"{sanitized}-{tx_id[-12:]}"
-            d = self.root / dir_name
-            d.mkdir(parents=True, exist_ok=True)
-        (d / "assets").mkdir(exist_ok=True)
-        (d / "process").mkdir(exist_ok=True)
         with self._lock:
+            if source_url:
+                for entry in self._index["transcripts"]:
+                    if entry.get("id") != tx_id and entry.get("sourceUrl") == source_url:
+                        raise DuplicateSourceURL(dict(entry))
+            for i in range(5):
+                try:
+                    d.mkdir(parents=True)
+                    break
+                except FileExistsError:
+                    dir_name = f"{base}_{i + 1}"
+                    d = self.root / dir_name
+            else:
+                dir_name = f"{sanitized}-{tx_id[-12:]}"
+                d = self.root / dir_name
+                d.mkdir(parents=True, exist_ok=True)
+            (d / "assets").mkdir(exist_ok=True)
+            (d / "process").mkdir(exist_ok=True)
             for entry in self._index["transcripts"]:
                 if entry["id"] == tx_id:
                     entry["dir_name"] = dir_name
+                    if source_url:
+                        entry["sourceUrl"] = source_url
                     self._save_index()
                     break
             else:
@@ -936,8 +960,11 @@ class Store:
                 # 立即占位记录 dir_name，防止后续 _get_or_create_doc_dir 重复创建空壳目录。
                 # 其余字段由 save_transcript 的 upsert 补全。
                 self._index["transcripts"].append({
-                    "id": tx_id, "dir_name": dir_name,
+                    "id": tx_id, "dir_name": dir_name, "title": title,
                     "createdAt": datetime.now().isoformat(),
+                    # ⚠️ 占位条目也带 sourceUrl：并发导入的第二个请求靠它命中，
+                    # 否则它要等 save_transcript 才可见，而那时目录已经建了两份。
+                    "sourceUrl": source_url,
                     # 来源身份默认值（模式 #44 的第三处手工构造点）：占位条目在
                     # ingest 期间可能被 list_transcripts 读到，缺键会让前端拿到 undefined。
                     # 真实值由随后的 save_transcript upsert 覆盖。
@@ -997,6 +1024,9 @@ class Store:
                 logger.info(f"内容重复，拒绝写入: {tx.title} == {existing.get('title')}")
                 return False
 
+        # 这里刻意**不**带 source_url：Store 的「保存」契约仍只管 contentHash；
+        # 并发 URL 去重在 ingest 的首个 `_get_or_create_doc_dir(..., source_url)`
+        # （锁内检查 + 占位带 URL）完成，避免改变其它 save 调用方的语义。
         doc_dir = self._get_or_create_doc_dir(tx.id, tx.title)
         # 写入 transcript.md（纯 rawText）
         self._atomic_write(doc_dir / "transcript.md", tx.raw_text)

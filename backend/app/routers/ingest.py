@@ -26,7 +26,7 @@ from app.core.config import build_engine_models
 from app.core.disconnect import disconnect_watcher
 from app.core import logging as log
 from app.core.search import update_index
-from app.storage.store import rewrite_asset_urls, TRASH_RETENTION_DAYS
+from app.storage.store import DuplicateSourceURL, rewrite_asset_urls, TRASH_RETENTION_DAYS
 
 router = APIRouter()
 
@@ -645,8 +645,17 @@ async def _persist_ingest_result(
         if extracted:
             title = extracted
 
-    # 创建文档目录（在图片持久化之前）
-    doc_dir = store._get_or_create_doc_dir(tx_id, title)
+    # 创建文档目录（在图片持久化之前）。URL 一并带进去：并发导入的第二个请求
+    # 在这里就会命中同 URL 的占位条目，而不是等封面下载完才在 save_transcript 发现。
+    try:
+        doc_dir = store._get_or_create_doc_dir(tx_id, title, inp.url)
+    except DuplicateSourceURL as e:
+        return {
+            "status": "duplicate_url",
+            "id": e.entry.get("id", ""),
+            "title": e.entry.get("title", ""),
+            "message": f"已导入过《{e.entry.get('title', '')}》",
+        }
 
     output.raw_text = _persist_media_images(output.raw_text, media_dir, doc_dir)
     _persist_original_image(output.raw_text, doc_dir)
@@ -671,7 +680,16 @@ async def _persist_ingest_result(
         transcribe_state="pending" if probe_only else "done",
     )
 
-    if not store.save_transcript(tx):
+    try:
+        saved = store.save_transcript(tx)
+    except DuplicateSourceURL as e:
+        return {
+            "status": "duplicate_url",
+            "id": e.entry.get("id", ""),
+            "title": e.entry.get("title", ""),
+            "message": f"已导入过《{e.entry.get('title', '')}》",
+        }
+    if not saved:
         existing = store.find_by_hash(content_hash)
         if existing:
             return {
