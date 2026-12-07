@@ -657,17 +657,23 @@ async def _persist_ingest_result(
             "message": f"已导入过《{e.entry.get('title', '')}》",
         }
 
-    output.raw_text = _persist_media_images(output.raw_text, media_dir, doc_dir)
-    _persist_original_image(output.raw_text, doc_dir)
+    try:
+        output.raw_text = _persist_media_images(output.raw_text, media_dir, doc_dir)
+        _persist_original_image(output.raw_text, doc_dir)
 
-    # 图片类型：原图就是封面
-    if adapter_name == "image" and output.metadata and not output.metadata.cover_url:
-        output.metadata.cover_url = f"/api/assets/{tx_id}/original.png"
+        # 图片类型：原图就是封面
+        if adapter_name == "image" and output.metadata and not output.metadata.cover_url:
+            output.metadata.cover_url = f"/api/assets/{tx_id}/original.png"
 
-    # 视频类型：封面缩略图下载到 doc_dir/assets/（to_thread 释放事件循环）
-    if persist_cover and output.metadata and output.metadata.cover_url:
-        output.metadata.cover_url = await asyncio.to_thread(
-            _persist_cover_image, output.metadata.cover_url, doc_dir, tx_id)
+        # 视频类型：封面缩略图下载到 doc_dir/assets/（to_thread 释放事件循环）
+        if persist_cover and output.metadata and output.metadata.cover_url:
+            output.metadata.cover_url = await asyncio.to_thread(
+                _persist_cover_image, output.metadata.cover_url, doc_dir, tx_id)
+    except Exception:
+        # 占位条目带 sourceUrl 后，失败不撤会挡住用户的重试（被判重复）。
+        # 只删 ready=False 的占位，已保存的文档不受影响。
+        store.discard_pending_doc(tx_id)
+        raise
 
     tx = RawTranscript(
         id=tx_id, title=title,
@@ -683,13 +689,18 @@ async def _persist_ingest_result(
     try:
         saved = store.save_transcript(tx)
     except DuplicateSourceURL as e:
+        store.discard_pending_doc(tx_id)
         return {
             "status": "duplicate_url",
             "id": e.entry.get("id", ""),
             "title": e.entry.get("title", ""),
             "message": f"已导入过《{e.entry.get('title', '')}》",
         }
+    except Exception:
+        store.discard_pending_doc(tx_id)
+        raise
     if not saved:
+        store.discard_pending_doc(tx_id)
         existing = store.find_by_hash(content_hash)
         if existing:
             return {
@@ -698,6 +709,9 @@ async def _persist_ingest_result(
                 "title": existing.get("title", ""),
                 "message": f"内容与已有《{existing.get('title', '')}》完全相同",
             }
+        # 目录缺失等 Store 侧拒绝：显式失败，不能静默返回 done。
+        raise AppError("INGEST_SAVE_FAILED", "导入内容未能保存（文档目录不可用）",
+                       recoverable=True)
 
     return {
         "status": "done",

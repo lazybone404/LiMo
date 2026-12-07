@@ -982,6 +982,25 @@ class Store:
                 self._save_index()
         return d
 
+    def discard_pending_doc(self, tx_id: str) -> None:
+        """撤销一次**未完成**的导入占位（索引条目 + 目录）。
+
+        占位条目现在带 `sourceUrl`，能挡住并发导入，但失败时必须一并撤掉——
+        否则下一次重试会被自己的占位判成 `duplicate_url`，永久卡住。
+        只处理 `ready=False` 的条目；已保存的文档绝不在这里删。
+        """
+        with self._lock:
+            entry = next((e for e in self._index["transcripts"]
+                          if e.get("id") == tx_id and e.get("ready", True) is False), None)
+            if entry is None:
+                return
+            self._index["transcripts"].remove(entry)
+            self._pending_ids.discard(tx_id)
+            self._save_index()
+        dir_name = entry.get("dir_name") or ""
+        if dir_name:
+            shutil.rmtree(self.root / dir_name, ignore_errors=True)
+
     def _rename_doc_dir(self, tx_id: str, new_title: str) -> Optional[Path]:
         """标题变更时重命名文档目录。返回新 Path 或 None。"""
         old_dir = self.get_doc_dir(tx_id)
