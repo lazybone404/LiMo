@@ -800,6 +800,17 @@ async def generate_stream(transcript_id: str, request: Request,
     # 此刻还拿不到；且闸门没过时多留的余量无害（放宽只影响最坏等待，不影响正常路径）。
     llm = LLMService(config, model_id=model_id,
                      request_timeout=_gen_timeout(format_list, doc_direct=doc_direct))
+
+    def _index_saved_artifact() -> None:
+        """产物落盘后刷新全文索引（双产物 / 单产物 / partial 共用）。
+
+        ⚠️ 单产物分支此前**没有任何 update_index**：笔记写盘成功、预览能看到，
+        但搜「只出现在笔记里的词」搜不到，重启后端的上电对账才修好——时灵时不灵。
+        索引文本是 rawText + 最新笔记，partial 也应被索引到。
+        """
+        update_index(getattr(request.app.state, "search_engine", None), store,
+                     transcript_id,
+                     vec=getattr(request.app.state, "vector_store", None))
     if provider_requires_api_key(llm.provider) and not llm.api_key:
         # 同上：入口段 raise（走 JSON 错误体），**不是** yield —— 理由见上面 GEN_NOT_FOUND
         raise AppError(
@@ -1248,9 +1259,7 @@ async def generate_stream(transcript_id: str, request: Request,
                 # ⚠️ 只在这里做一次（三个 done 出口的统一收尾处），**不挂在每个
                 # save_markdown 之后** —— 双产物会写两次，而索引只需要反映最终状态，
                 # 且取消路径（partial）也该被索引到，它同样汇到这里。
-                update_index(getattr(request.app.state, "search_engine", None), store,
-                             transcript_id,
-                             vec=getattr(request.app.state, "vector_store", None))
+                _index_saved_artifact()
 
                 # 追问建议（勾选 followup）—— 上面三个 done 出口汇到这里的**统一收尾**，
                 # 不插在任一 done 之后（插三处 = 三个可能漏改的点）。
@@ -1391,6 +1400,7 @@ async def generate_stream(transcript_id: str, request: Request,
                     )
                     store.save_markdown(mv, file_meta=markdown_meta(
                         mv, tx, formats=format_list, reasoning_effort=reasoning_effort))
+                    _index_saved_artifact()
                     yield f"data: {json.dumps({'type': 'cancelled', 'saved_partial': True, 'id': mv.id}, ensure_ascii=False)}\n\n"
                 else:
                     yield f"data: {json.dumps({'type': 'error', 'message': f'生成超时（{int(chunk_timeout)}s 无响应），请重试'}, ensure_ascii=False)}\n\n"
@@ -1433,6 +1443,7 @@ async def generate_stream(transcript_id: str, request: Request,
                 # 检索根本没跑，web_param 恒为 None（`compact_params` 会丢掉空值）。
                 extra_params={"webSearch": web_param}))
             _auto_title(store, transcript_id, mv.content)
+            _index_saved_artifact()
             # 图表未生成兜底（P1-3）：判据与文案与上面双产物分支同源（同一个 helper）
             _chart_warn = (_chart_missing_warning(raw_content)
                            if "chart" in format_list and stream_mode != "polished" else None)
@@ -1477,6 +1488,7 @@ async def generate_stream(transcript_id: str, request: Request,
                 store.save_markdown(mv, file_meta=markdown_meta(
                     mv, tx, formats=format_list, reasoning_effort=reasoning_effort))
                 _auto_title(store, transcript_id, mv.content)
+                _index_saved_artifact()
                 yield f"data: {json.dumps({'type': 'cancelled', 'saved_partial': True, 'id': mv.id}, ensure_ascii=False)}\n\n"
             else:
                 yield f"data: {json.dumps({'type': 'cancelled'}, ensure_ascii=False)}\n\n"

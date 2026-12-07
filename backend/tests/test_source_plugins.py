@@ -294,6 +294,35 @@ class TestSourcesRoute:
         assert len([e for e in events if e["type"] == "item"]) == 2
         assert source_lists.read(tmp_path, list_id)["complete"] is True
 
+    def test_incomplete_cache_with_items_resumes_instead_of_replaying(self, tmp_path):
+        """中途停止留下的半份清单不能被当成「已完成」回放。
+
+        判据：不完整缓存 → 自动带 cursor 续跑；已有条目接回来，done 后 complete=true。
+        对照：若回放，插件不会被调用、游标之后的条目永远拿不到。
+        """
+        list_id = source_lists.make_id("fake", "someone")
+        source_lists.write(tmp_path, list_id, {
+            "savedAt": "2026-12-04T08:00:00", "complete": False,
+            "source": "fake", "input": "someone",
+            "meta": {}, "cursor": "1",
+            "items": [{"url": "https://e.com/a", "title": "A"}],
+        })
+
+        class ResumeOnly(_FakeAdapter):
+            def stream(self, input_text, *, limit=0, resume=None, stop_event=None):
+                assert resume == {"cursor": "1"}, resume
+                yield {"type": "item", "url": "https://e.com/b", "title": "B"}
+                yield {"type": "done"}
+
+        pl.SOURCE_REGISTRY["fake"] = ResumeOnly()
+        client = _client(tmp_path)
+        events = _sse_events(client.post("/api/sources/fake/list", json={"input": "someone"}).text)
+        assert events[0].get("cached") is not True, "不完整缓存被当成回放"
+        urls = [e["url"] for e in events if e["type"] == "item"]
+        assert urls == ["https://e.com/a", "https://e.com/b"], urls
+        saved = source_lists.read(tmp_path, list_id)
+        assert saved["complete"] is True and len(saved["items"]) == 2
+
     def test_resume_merges_previous_items_and_dedupes(self, tmp_path):
         list_id = source_lists.make_id("fake", "someone")
         source_lists.write(tmp_path, list_id, {

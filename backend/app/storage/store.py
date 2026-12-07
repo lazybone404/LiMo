@@ -1298,7 +1298,10 @@ class Store:
             out.append({
                 "id": (meta or {}).get("id") or d.name,
                 "title": title,
-                "sourceType": entry.get("source_type", ""),
+                # 索引条目是 camelCase（`_transcript_index_entry`）。此处曾读
+                # `source_type`，键不存在 → 回收站里所有条目都显示成「文档」，
+                # 丢掉视频/PDF/图片的类型标签，且零报错。
+                "sourceType": entry.get("sourceType", ""),
                 "deletedAt": when.isoformat(timespec="seconds"),
                 "expiresAt": datetime.fromtimestamp(expires).isoformat(timespec="seconds"),
                 "daysLeft": max(0, TRASH_RETENTION_DAYS

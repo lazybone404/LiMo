@@ -297,11 +297,16 @@ async def batch_transcripts(data: BatchTranscriptsRequest, request: Request,
                     failed.append({"id": tx_id, "error": "文档不存在"})
                     continue
                 store.delete_transcript(tx_id)
-                # ⚠️ 漏掉这行 = 全文搜索留下幽灵命中（搜得到，点开 404）
+                # ⚠️ 文档已经删了：索引侧清理是**尽力而为**，失败只能 warn。
+                # 把它算成整条失败会让前端显示「全部失败」，用户重试却得到
+                # 「文档不存在」—— 与单删端点的处置分叉（那边早已 warn-only）。
                 if engine:
-                    engine.delete(tx_id)
-                # 向量侧同理。它自己吞异常不回滚 —— 文档已经删了，
-                # 让这条记成 failed 只会诱导用户重试，而重试只会得到「文档不存在」。
+                    try:
+                        engine.delete(tx_id)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("批量删除：全文索引清理失败（文档已删）",
+                                    tx_id=tx_id, err=str(e)[:120])
+                # 向量侧同理，且它自己吞异常。
                 _drop_vectors(request, tx_id)
                 # 同一判据与单删端点：`trash/{id}/doc` 在 = 这次删除可撤销
                 if (store._trash_dir(tx_id) / "doc").exists():
@@ -1095,10 +1100,13 @@ async def retranscribe(tx_id: str, request: Request, store=Depends(get_store), c
                 engine_cfg["cancel_event"] = cancel_event
                 output = await adapter.adapt(inp, engine_config=engine_cfg)
             except asyncio.CancelledError:
+                shutil.rmtree(media_dir, ignore_errors=True)
                 raise AppError("RETX_CANCELLED", "操作已取消", recoverable=True)
             except AppError:
+                shutil.rmtree(media_dir, ignore_errors=True)
                 raise
             except Exception as e:
+                shutil.rmtree(media_dir, ignore_errors=True)
                 log.exception("Re-transcribe failed", error=str(e)[:200])
                 raise AppError("RETX_FAILED", f"重新转录失败: {str(e)[:200]}") from e
 
@@ -1119,6 +1127,7 @@ async def retranscribe(tx_id: str, request: Request, store=Depends(get_store), c
 
         # 覆盖 rawText（保留已有 markdown 生成结果）
         if not output.raw_text or not output.raw_text.strip():
+            shutil.rmtree(media_dir, ignore_errors=True)
             raise AppError(
                 "RETX_EMPTY",
                 f"重新转录失败: {output.engine or '所有引擎'} 返回空结果。旧内容已保留。",
@@ -1146,6 +1155,7 @@ async def retranscribe(tx_id: str, request: Request, store=Depends(get_store), c
         # 用户看到「转录完成」而 rawText 仍是旧的，刷新即回退，且**无从解释**。
         # 与上面 RETX_EMPTY 同一处置（失败显式化，不静默降级）。
         if not store.save_transcript_full(tx):
+            shutil.rmtree(media_dir, ignore_errors=True)
             raise AppError(
                 "RETX_SAVE_FAILED",
                 f"重新转录已成功（{output.engine}），但保存失败：文档目录不存在。旧内容已保留。",

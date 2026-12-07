@@ -210,20 +210,26 @@ async def stream_source_list(
     list_id = source_lists.make_id(name, input_text)
     cached = None if req.refresh else source_lists.read(store.root, list_id)
 
-    # 缓存回放的三个条件缺一不可：
-    # - `resume` 存在 = 用户要续跑，必须重新拉取（回放旧条目等于没续）；
-    # - `complete` 或已有条目：一次失败得只剩 cursor 的空文件不能算「缓存命中」，
-    #   否则下一次请求永远回放空列表，插件再也不会被调用；
-    # - 有文件（`cached is not None`）。
-    if cached is not None and not req.resume and (cached.get("complete") or cached.get("items")):
+    # 只有 `complete` 的清单才回放。**不完整但已有条目的缓存必须续跑**：
+    # 用户中途停止 / 插件报错后，下一次点「抓取」若回放这份截断清单，前端收到
+    # done 会标成「已完成」，游标之后的条目永远看不到，而「最近清单」那边还写着
+    # 「未完成」—— 两处状态打架，且没有任何报错。
+    if cached is not None and not req.resume and cached.get("complete"):
         return StreamingResponse(
             _replay_cache(store, cached),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    # 不完整缓存自动从它的 cursor 续跑；`_stream_plugin` 在 `resume and cached` 时
+    # 会把已取条目接回来再追加，不会用「游标之后的部分」覆盖掉前半段。
+    auto_resume = req.resume
+    if cached is not None and not auto_resume and cached.get("items"):
+        auto_resume = {"cursor": str(cached.get("cursor") or "")}
+
     return StreamingResponse(
-        _stream_plugin(store, name, adapter, list_id, input_text, limit, req.resume, cached),
+        _stream_plugin(store, name, adapter, list_id, input_text, limit, auto_resume, cached,
+                       emit_cached=bool(auto_resume and not req.resume)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -247,6 +253,7 @@ async def _replay_cache(store, data: dict):
 async def _stream_plugin(
     store, source: str, adapter, list_id: str,
     input_text: str, limit: int, resume: Optional[dict], cached: Optional[dict],
+    *, emit_cached: bool = False,
 ):
     queue: asyncio.Queue = asyncio.Queue()
     stop = threading.Event()
@@ -266,6 +273,14 @@ async def _stream_plugin(
         meta = dict(cached.get("meta") or {})
         cursor = str(cached.get("cursor") or cursor)
         saved_at = str(cached.get("savedAt") or saved_at)
+
+    # 续跑先把**已取到的条目回放一遍**：用户主动续跑时前端可能已用本地列表做种子，
+    # 但「不完整缓存自动续跑」是后端自己发起的，前端没有种子 —— 不回放会只看到
+    # 游标之后的新条目，前半段凭空消失（而落盘里其实还在）。前端按 URL 去重，
+    # 主动续跑路径重复发也不会出双份。
+    if emit_cached and resume and cached:
+        for it in items:
+            yield _sse(_enrich(store, {"type": "item", **it}))
 
     last_write_count = 0
     terminal = False
