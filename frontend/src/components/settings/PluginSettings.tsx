@@ -331,19 +331,6 @@ export function PluginSettings() {
     )
   }
 
-  if (plugins.length === 0) {
-    return (
-      <div className="bg-elevated rounded-xl border border-border-light p-8 text-center space-y-3">
-        <Puzzle size={32} className="mx-auto text-disabled" />
-        <p className="text-[14px] text-muted">暂无插件</p>
-        <p className="text-[12px] text-disabled max-w-md mx-auto leading-relaxed">
-          可从插件发布仓库 clone/拷贝到 <span className="font-mono">~/.limo/plugins/</span>
-          （进程外插件需按 README 建独立 venv），重启后端生效。
-        </p>
-      </div>
-    )
-  }
-
   // 按 category 分组（类别无关：未知类别直接显示原始值）
   const groups = plugins.reduce<Record<string, PluginInfo[]>>((acc, p) => {
     if (!acc[p.category]) acc[p.category] = []
@@ -369,7 +356,19 @@ export function PluginSettings() {
           {restarting ? '重启中...' : '重启后端'}
         </button>
       </div>
-      {Object.entries(groups).map(([cat, items]) => (
+      {plugins.length === 0 ? (
+        // ⚠️ 空状态**不能提前 return**：安装入口在顶部工具条里，提前返回会让
+        // 第一次用的用户看到一个只告诉他「手动拷贝到 ~/.limo/plugins/」的页面，
+        // 而「安装插件」按钮根本不存在 —— 这恰好是插件为空时最需要它的场景。
+        <div className="bg-elevated rounded-xl border border-border-light p-8 text-center space-y-3">
+          <Puzzle size={32} className="mx-auto text-disabled" />
+          <p className="text-[14px] text-muted">暂无插件</p>
+          <p className="text-[12px] text-disabled max-w-md mx-auto leading-relaxed">
+            点上方「安装插件」选择插件 zip；也可以把插件文件拷贝到
+            <span className="font-mono"> ~/.limo/plugins/</span>，重启后端后生效。
+          </p>
+        </div>
+      ) : Object.entries(groups).map(([cat, items]) => (
         <div key={cat}>
           <h4 className="text-[11px] text-disabled font-medium mb-3 uppercase tracking-wide">
             {CAT_LABELS[cat] || cat}
