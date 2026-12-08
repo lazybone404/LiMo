@@ -203,7 +203,13 @@
 
     ① 判该不该进。见 [job_handlers.py](../backend/app/services/job_handlers.py) 模块文档的「哪些东西该迁到这里」。主判据：组件卸载之后，这个操作的结果从哪读回来，答案必须指向一个具体的端点或文件。两条排除项：结果只活在这条连接上，比如批量导出，关掉面板等于放弃，那是模态语义；已有等价读口，比如重新索引住 `VectorWorker`，导入、转录、生成住 `processingTasks`。时长不是判据：队列是单消费者串行的，30 毫秒的写盘排在十几分钟的合成后面，等于点了没反应，分类提交正是因为这一点不进队列。
 
-    ② 注册 kind：`queue.register(kind, handler, label=…, retry_on_restart=…, timeout=…)`，写在 `register_builtin_handlers` 里。三件事各有判据。`label` 是给人看的中文名，前端经 `GET /api/jobs/kinds` 取，不抄第二份。`retry_on_restart` 问「重跑会不会再花钱、能不能容忍半程副作用」：`synthesis` 标 `False`，一次计费的重跑等于让用户为一次崩溃付两次钱；`epub.interpret` 标 `True`，它自己有检查点。`timeout` 是兜底上限，管线自己的超时应当先到并给出可行动的文案，`SYNTH_JOB_TIMEOUT` 大于 `SYNTH_TOTAL_TIMEOUT` 就是这个意思。handler 是 `async (job, ctx)`，与外界只经 `ctx.report(progress, message)`、`ctx.check_cancel()` 和 `ctx.watch_cancel(event)` 交互；失败抛 `JobFailed(message, detail=, code=)`，取消抛 `JobCancelled`，不要自己 try/except 吞成一条 done 任务。可续跑的操作，进度的真相源是管线自己的文件，比如 `{doc}/epub_task.json`，任务行只回答「在不在跑」，两处都存进度就必然对不上。
+    ② 注册 kind：`queue.register(kind, handler, label=…, retry_on_restart=…, timeout=…)`，写在 `register_builtin_handlers` 里。
+三件事各有判据。
+`label` 是给人看的中文名，前端经 `GET /api/jobs/kinds` 取，不抄第二份。
+`retry_on_restart` 问「重跑会不会再花钱、能不能容忍半程副作用」：`synthesis` 标 `False`，一次计费的重跑等于让用户为一次崩溃付两次钱；`epub.interpret` 标 `True`，它自己有检查点。
+`timeout` 是兜底上限，管线自己的超时应当先到并给出可行动的文案，`SYNTH_JOB_TIMEOUT` 大于 `SYNTH_TOTAL_TIMEOUT` 就是这个意思。
+handler 是 `async (job, ctx)`，与外界只经 `ctx.report(progress, message)`、`ctx.check_cancel()` 和 `ctx.watch_cancel(event)` 交互；失败抛 `JobFailed(message, detail=, code=)`，取消抛 `JobCancelled`，不要自己 try/except 吞成一条 done 任务。
+可续跑的操作，进度的真相源是管线自己的文件，比如 `{doc}/epub_task.json`，任务行只回答「在不在跑」，两处都存进度就必然对不上。
 
     ③ 提交方：`queue.submit(kind, payload, idempotency_key=…)` 返回 `(job, created)`。接口统一返回 `{"job": job_json(job, queue), "created": created}`。`job_json` 住在 [routers/jobs.py](../backend/app/routers/jobs.py)，别的路由也用它，别自己序列化一份。`created=False` 是正常语义，表示同键的上一条还在跑，不是错误；提交方要把它翻译成「已接到那条任务上」，不要弹报错。幂等键只在「进行中」时占位，上一条结束后同键会建新的。不要再加文档专属的取消端点：`POST /api/epub/cancel/{id}` 已在 2026-11-10 删除，取消只有 `/api/jobs/{id}/cancel` 一处。两个入口的下场是有一处忘记处理 `cancel_requested`。
 
