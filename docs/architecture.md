@@ -1,43 +1,43 @@
 # 分层架构
 
-> 写于 2026-07-10（2026-08-14 更新：引擎计数/路由计数/配置入口/错误残留 + 补齐 FTS5 搜索、Slot 注册表、启动时序等零文档模块）。每一层是什么、有哪些模块、模块之间怎么交互、关键设计决策和已知陷阱。
+这份文档写于 2026-07-10，2026-08-14 更新过引擎、路由、配置和错误体系。它讲每一层是什么、有哪些模块、模块之间怎么交互、关键设计决策和已知陷阱。
 
 ---
 
 ## 设计哲学
 
-- 口子原则（Keep core lean）：核心只保留轻量、稳定、可控的能力；重依赖/协议/难维护/法律风险的能力走插件口子（`~/.limo/plugins/`）。已落地：whisper / Tesseract / docling 移出核心，pymupdf4llm 进程外插件。详见 [CLAUDE.md](../CLAUDE.md)
-- 失败显式化（No silent degradation）：引擎绑定只取第一个，失败直接报错（无引擎降级链）；扫描件 OCR 失败占位带原因
+- 口子原则：核心只保留轻量、稳定、可控的能力；重依赖、有协议风险、难维护或有法律风险的能力走插件口子（`~/.limo/plugins/`）。已经落地的是 whisper、Tesseract、docling 移出核心，pymupdf4llm 改为进程外插件。详见 [CLAUDE.md](../CLAUDE.md)。
+- 失败显式化：引擎绑定只取第一个，失败直接报错，没有引擎降级链；扫描件 OCR 失败时，占位文本要带原因。
 
 ---
 
 ## 总览：六层管道
 
 ```
-┌─────────────────────────────────────────────────────┐
-│ Layer 0: 输入层                                      │
-│ PipelineInput → Adapter.accept() → Adapter.adapt()  │
-│ 5 个适配器：Video / Document / Image / Webpage / Text │
-├─────────────────────────────────────────────────────┤
-│ Layer 1: 转录层                                      │
-│ Engine.bind() → Engine.transcribe() / .process()    │
-│ 10 个内置引擎：ASR×2 / OCR×1 / Doc×7（+插件引擎）    │
-├─────────────────────────────────────────────────────┤
-│ Layer 2: 存储层                                      │
-│ Store — 文件系统 + JSON 索引                        │
-│ Transcript / MarkdownView / ProcessResult / Conv    │
-├─────────────────────────────────────────────────────┤
-│ Layer 3: 生成层                                      │
-│ Generator + PromptBuilder + ContentPreparer         │
-│ 双产物并行（notes + polished），SSE 流式输出          │
-├─────────────────────────────────────────────────────┤
-│ Layer 4: 处理层                                      │
-│ Process (图片 OCR/表格/数字化/理解)                   │
-├─────────────────────────────────────────────────────┤
-│ Layer 5: 导出层                                      │
-│ Markdown → HTML / MD / DOCX / PDF / ZIP / Mindmap   │
-│ Pygments 高亮 + KaTeX 渲染 + GFM 预处理               │
-└─────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│ Layer 0: 输入层                                           │
+│ PipelineInput → Adapter.accept() → Adapter.adapt()       │
+│ 6 个适配器：Video / Arxiv / Document / Image / Webpage / Text │
+├──────────────────────────────────────────────────────────┤
+│ Layer 1: 转录层                                           │
+│ Engine.bind() → Engine.transcribe() / .process()         │
+│ 内置引擎：ASR×3 / OCR×2 / Doc×7（+插件引擎）               │
+├──────────────────────────────────────────────────────────┤
+│ Layer 2: 存储层                                           │
+│ Store — 文件系统 + JSON 索引                             │
+│ Transcript / MarkdownView / ProcessResult / Conv         │
+├──────────────────────────────────────────────────────────┤
+│ Layer 3: 生成层                                           │
+│ Generator + PromptBuilder + ContentPreparer              │
+│ 双产物并行（notes + polished），SSE 流式输出               │
+├──────────────────────────────────────────────────────────┤
+│ Layer 4: 处理层                                           │
+│ Process (图片 OCR/表格/数字化/理解)                        │
+├──────────────────────────────────────────────────────────┤
+│ Layer 5: 导出层                                           │
+│ Markdown → HTML / MD / DOCX / PDF / ZIP / Mindmap        │
+│ Pygments 高亮 + KaTeX 渲染 + GFM 预处理                    │
+└──────────────────────────────────────────────────────────┘
          │
     ┌────┴────┐
     │ 横切关注 │
@@ -49,15 +49,16 @@
 
 ## Layer 0：输入层
 
-### 5 个适配器
+### 6 个适配器
 
 | 适配器 | 文件 | 输入 | accept() | adapt() | 引擎依赖 |
 |--------|------|------|----------|---------|---------|
-| Video | `adapters/video.py` | URL/文件(.mp4/.mkv) | URL含视频平台 | yt-dlp下载→ASR | ASR |
+| Video | `adapters/video.py` | URL/文件(.mp4/.mkv) | URL 含视频平台 | yt-dlp 下载 → ASR | ASR |
+| Arxiv | `adapters/arxiv.py` | arXiv URL | 正则匹配 abs/pdf | 换成 PDF 链接 → 委托 Document | Doc(+OCR) |
 | Document | `adapters/document.py` | URL/文件(.pdf/.docx/.pptx/.xlsx/.epub) | 扩展名匹配 | 引擎提取文字 | Doc(+OCR) |
-| Image | `adapters/image.py` | URL/文件(.png/.jpg) | 扩展名匹配 | 保存原图+元数据 | OCR |
-| Webpage | `adapters/webpage.py` | URL(http/https) | HTML内容检测 | trafilatura提取正文 | 无 |
-| Text | `adapters/text.py` | 纯文本/Markdown | 兜底(始终accept) | 直接通过 | 无 |
+| Image | `adapters/image.py` | URL/文件(.png/.jpg) | 扩展名匹配 | 保存原图 + 元数据 | OCR |
+| Webpage | `adapters/webpage.py` | URL(http/https) | HTML 内容检测 | trafilatura 提取正文 | 无 |
+| Text | `adapters/text.py` | 纯文本/Markdown | 兜底，始终 accept | 直接通过 | 无 |
 
 ### 协议
 
@@ -69,19 +70,19 @@ class PipelineAdapter(Protocol):
 
 ### 路由
 
-注册顺序决定优先级：Video → Document → Image → Webpage → Text（兜底）。`AdapterRegistry.register()` 一行注册（存类），`AdapterRegistry.route(input)` 命中前实例化返回一请求一实例，防止并发导入共享 `cookies`/`_engine_config`/`cancel_event` 互相污染（2026-08-02 从单例改为存类实例化）。
+注册顺序决定优先级：Video、Arxiv、Document、Image、Webpage、Text（兜底）。`AdapterRegistry.register()` 存的是类，`route()` 命中前实例化，一请求一实例，防止并发导入共享 `cookies`、`_engine_config` 和 `cancel_event`。2026-08-02 从单例改为存类实例化。
 
 ### 关键决策
 
-- URL 去重：`find_by_url` 在请求到达时拦截，Store 拒绝写入重复 URL
-- 内容去重：SHA256 contentHash 在提取正文后拦截
-- 空文本防护：TextAdapter 检查 `text.strip()` 非空，避免两个空导入产生相同 SHA256 碰撞
-- SSRF 防护：WebpageAdapter 必须加 `validate_url()`（曾遗漏，已修复）
+- URL 去重：`find_by_url` 在请求到达时拦截，Store 拒绝写入重复 URL。
+- 内容去重：SHA256 contentHash 在提取正文后拦截。
+- 空文本防护：TextAdapter 检查 `text.strip()` 非空，避免两个空导入产生相同的 SHA256 碰撞。
+- SSRF 防护：WebpageAdapter 必须调用 `validate_url()`。此前漏过，已修复。
 
 ### 陷阱
 
-- 新增适配器必须加 SSRF 校验
-- 适配器失败应 `raise FatalError`，不要返回 `AdapterOutput(engine="none")`（已修复 video.py 两处）
+- 新增适配器必须加 SSRF 校验。
+- 适配器失败要 `raise FatalError`，不要返回 `AdapterOutput(engine="none")`。video.py 的两处已修。
 
 ---
 
@@ -95,33 +96,35 @@ EngineRegistry.register("doc", "pypdfium2", PyPdfium2Engine(...))
 EngineRegistry.register("ocr", "dashscope-ocr", DashScopeOCREngine(...))
 ```
 
-插件引擎（AGPL 隔离）：`plugin_loader.py` 从 `~/.limo/plugins/` 加载 `EnginePlugin` 声明，进程外 subprocess 模式（command 指向子目录 venv）动态注册进 EngineRegistry，capabilities 的 `fileTypeMap` 按插件 `file_types` 自动追加。
+插件引擎用于 AGPL 隔离。`plugin_loader.py` 从 `~/.limo/plugins/` 加载 `EnginePlugin` 声明，进程外 subprocess 模式，command 指向子目录 venv，动态注册进 EngineRegistry。capabilities 的 `fileTypeMap` 会按插件的 `file_types` 自动追加。
 
-`self.capabilities` 声明引擎能做什么：`text`, `table`, `image`, `pdf`, `office`。
+`self.capabilities` 声明引擎能做什么：`text`、`table`、`image`、`pdf`、`office`。
 
-### 三类引擎
+### 内置引擎
 
 | 类别 | 引擎 | 类型 | capabilities |
 |------|------|------|-------------|
-| ASR | dashscope-asr | 云端 | text |
 | ASR | bcut-asr | 免费云 | text |
+| ASR | dashscope-asr | 云端 | text |
+| ASR | deepseek-asr | 云端 | text |
 | OCR | dashscope-ocr | 云端 | text |
+| OCR | deepseek-ocr | 云端 | text |
 | Doc | pypdfium2 | 本地 | text, table, image, pdf |
 | Doc | markitdown | 本地 | text, table, image, office |
 | Doc | python-docx | 本地 | text, table, image, office |
 | Doc | python-pptx | 本地 | text, table, office |
 | Doc | openpyxl | 本地 | text, table, office |
-| Doc | epub-container | 本地 | text (EPUB章节) |
-| Doc | pdf-image | 本地 | image（每页渲染 PNG 嵌入 MD，供 OCR/多模态） |
-| Doc (插件) | pymupdf4llm | 进程外 | text, table, image, pdf |
+| Doc | epub-container | 本地 | text（EPUB 章节） |
+| Doc | pdf-image | 本地 | image（每页渲染 PNG 嵌入 MD，供 OCR 或多模态使用） |
+| Doc（插件） | pymupdf4llm | 进程外 | text, table, image, pdf |
 
-> Doc 引擎源码已拆分为独立文件：`doc_types.py`、`doc_markitdown.py`、`doc_docx.py`、`doc_pptx.py`、`doc_excel.py`、`docling.py`（含 PyPdfium2Engine）、`epub.py`。pdfplumber 为 pypdfium2 的表格辅助，不单独注册。DoclingEngine 已移除（2026-08-03，依赖 torch ~2GB 无法打包，打包版一直不可用）；text_only 变体引擎（docling-text/python-docx-text/python-pptx-text）也已删除（与完整版重复无意义）。AGPL 引擎不内置，pymupdf4llm / tesseract 以插件形式加载。
->
-> pdf-image 引擎（2026-08-04 新增）：绑定 `doc:pdf` 替代文字提取，用 pypdfium2 渲染每页为 PNG 嵌入 markdown（供 OCR/多模态），对纯图片/扫描 PDF 更稳（绕开「提取嵌入图的坏图」问题）。`document.py` 会跳过其重复渲染 + OCR（图片已内嵌）。
+Doc 引擎源码已经拆成独立文件：`doc_types.py`、`doc_markitdown.py`、`doc_docx.py`、`doc_pptx.py`、`doc_excel.py`、`epub.py`，以及包含 PyPdfium2Engine 的 `docling.py`。pdfplumber 是 pypdfium2 的表格辅助，不单独注册。DoclingEngine 在 2026-08-03 移除，因为 torch 约 2GB，无法打包，打包版一直不可用。text_only 变体引擎也已删除。AGPL 引擎不内置，pymupdf4llm 和 tesseract 以插件形式加载。
 
-### TranscriptResult 契约（engines/transcript.py）
+pdf-image 是 2026-08-04 新增的引擎。它绑定 `doc:pdf`，替代文字提取，用 pypdfium2 把每页渲染成 PNG 嵌入 Markdown，供 OCR 或多模态使用。对纯图片和扫描 PDF 更稳，绕开了「提取嵌入图的坏图」问题。`document.py` 会跳过它的重复渲染和 OCR，因为图片已经内嵌。
 
-ASR 引擎统一返回类型（bcut-asr / dashscope-asr 复用，从已移除的 faster-whisper 抽离）：
+### TranscriptResult 契约
+
+ASR 引擎统一返回这个类型，bcut、dashscope 和 deepseek 都用它。它从已经移除的 faster-whisper 抽离而来。
 
 ```python
 @dataclass
@@ -138,7 +141,7 @@ class TranscriptResult:
     full_text: str = ""                 # 拼接全文
 ```
 
-Doc 引擎没有统一数据类，各引擎直接产出 Markdown 字符串 + 媒体清单（图片），由 `_resolve_doc_engine` 分发后进入 `save_transcript`。
+Doc 引擎没有统一数据类，各引擎直接产出 Markdown 字符串和媒体清单，由 `_resolve_doc_engine` 分发后进入 `save_transcript`。
 
 ### 引擎绑定
 
@@ -155,11 +158,11 @@ engine_bindings:
   doc:epub: epub-container
 ```
 
-保存机制：增量合并 — 保存 OCR 绑定不会删除 ASR 绑定。`null` = 不修改，`[]` = 清除绑定。
+保存用增量合并：保存 OCR 绑定不会删除 ASR 绑定。`null` 表示不修改，`[]` 表示清除绑定。
 
 ### 子场景拆分
 
-文档类型根据扩展名拆分为子场景，各有独立引擎链：
+文档类型按扩展名拆成子场景，各有独立的引擎链：
 
 | 扩展名 | 子场景 | 引擎优先级 |
 |--------|--------|-----------|
@@ -169,36 +172,34 @@ engine_bindings:
 | .xlsx | `doc:excel` | openpyxl → markitdown |
 | .epub | `doc:epub` | epub-container → markitdown |
 
-> 绑定值支持三种格式：字符串（`"pymupdf4llm"` 直接查注册表）、整数（engine_models id）、列表（旧格式，取首个）。`init_engines` 启动时清理失效 key 与无效 id（回退默认引擎）。绑定只取第一个可用引擎，失败直接报错（引擎自动降级已移除）。扩展名兜底是默认行为。
+绑定值支持三种格式：字符串，直接查注册表；整数，表示 engine_models id；列表，旧格式，取首个。`init_engines` 启动时会清理失效 key 和无效 id，回退到默认引擎。绑定只取第一个可用引擎，失败直接报错，引擎自动降级已经移除。扩展名兜底是默认行为。
 
-### 五类文档差异总览
+### 五类文档差异
 
-> 合并自原 doc-transcript-design.md（已归档删除）。Word/PPT/Excel/EPUB 的提取策略与产物差异。
+这张表合并自已经删除的 doc-transcript-design.md。它对比 Word、PPT、Excel、EPUB 的提取策略和产物差异。
 
 | 维度 | PDF | Word | PPT | Excel | EPUB |
 |------|-----|------|-----|-------|------|
 | 转录引擎 | pypdfium2 | python-docx | python-pptx | openpyxl | epub-container |
 | 转录产物形态 | 文字+表格+图片 MD | 文字+表格+图片 MD（文档流） | 按 Slide N 要点 MD | 按 sheet 表格 MD | 按章节 MD |
-| 转录主要问题 | OCR错字/表格错位 | 断段/标题层级不准 | 要点碎片化 | 纯数据无叙述 | 内容量巨大 |
+| 转录主要问题 | OCR 错字/表格错位 | 断段/标题层级不准 | 要点碎片化 | 纯数据无叙述 | 内容量巨大 |
 | 内容组织 | 按 Page N | 按文档流（标题层级） | 按 Slide N | 按 sheet | 按章节 |
 | 笔记风格 | IMRaD/商务/教程/会议 | 商务/会议/精要 | 商务/教程/精要 | 数据摘要/详细 | 精要/教程/精简 |
-| 整理版原文重点 | 表格修正+OCR修正+公式 | 段落还原+标题修正+表格格式化 | 要点合并+备注 | 表格规范化 | 章节保留+去噪音 |
-| 特殊格式选项 | 公式集/参考文献 | toc/summary | — | — | 天然TOC |
+| 整理版原文重点 | 表格修正+OCR 修正+公式 | 段落还原+标题修正+表格格式化 | 要点合并+备注 | 表格规范化 | 章节保留+去噪音 |
+| 特殊格式选项 | 公式集/参考文献 | toc/summary | — | — | 天然 TOC |
 | 上下文超限风险 | 低 | 低 | 低 | 中（大表格） | 高 |
 
-提取策略要点：Word 按文档流顺序组织（无「页」概念，标题层级分段，合并单元格用 `colspan`/`rowspan` 标注，文本框加 `**[文本框]**` 前缀）；PPT 天然页结构，每页标题+要点，演讲者备注是额外上下文；Excel 每 sheet 一张 MD table，笔记本质是数据分析结果；EPUB 内容量大需分章处理。
+提取策略要点：Word 按文档流顺序组织，没有页的概念，标题层级分段，合并单元格用 `colspan` 和 `rowspan` 标注，文本框加 `[文本框]` 前缀。PPT 天然有页结构，每页标题加要点，演讲者备注是额外上下文。Excel 每个 sheet 一张 MD table，笔记本质是数据分析结果。EPUB 内容量大，需要分章处理。
 
 ### 引擎评判标准
 
-> 合并自原 design/engine-standards.md（已归档删除）。判断引擎好坏的唯一标准是职责是否兑现。
-
-每个引擎通过 `self.capabilities` 声明自己能做什么：`text`（提取文字按阅读顺序、标题层级保留）、`table`（表格正确转 MD）、`image`（嵌入位图全量提取）、`pdf`/`office`（对应格式支持）。宣称了就必须做到，做不到就从 capabilities 里移除，这是及格线。引擎实例 `copy.copy()` 防 api_key 串用（多请求并发时各用各的）。
+判断引擎好坏只看职责是否兑现。每个引擎通过 `self.capabilities` 声明自己能做什么：`text` 要求按阅读顺序提取文字并保留标题层级；`table` 要求表格正确转成 MD；`image` 要求嵌入的位图全量提取；`pdf` 和 `office` 表示对应格式支持。宣称了就必须做到，做不到就从 capabilities 里移除，这是及格线。引擎实例用 `copy.copy()`，防止 api_key 串用。
 
 ### 关键决策
 
-- 线程安全：引擎实例 `copy.copy()` 防 api_key 串用（多请求并发时各用各的）
-- Tesseract 移除：本地 OCR 已从内置移除（2026-08-03，体积修剪 + 插件化），需本地 OCR 走三方插件模板 `examples/tesseract_plugin.py`
-- 模糊帧过滤：`frame_quality.py` — Laplacian 方差 + 熵 + 边缘密度，丢弃低质量帧
+- 线程安全：引擎实例 `copy.copy()` 防 api_key 串用，多请求并发时各用各的。
+- Tesseract 移除：本地 OCR 在 2026-08-03 从内置移除，为了修剪体积并插件化。需要本地 OCR 就走三方插件模板 `examples/tesseract_plugin.py`。
+- 模糊帧过滤：`frame_quality.py` 用 Laplacian 方差、熵和边缘密度丢弃低质量帧。
 
 ---
 
