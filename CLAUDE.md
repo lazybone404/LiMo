@@ -4,49 +4,57 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概述
 
-LiMo — 知识管理系统。输入 URL/文本/文件 → 适配器提取正文 → LLM 生成结构化 Markdown。
-设计哲学：复杂性不是设计进去的，而是后续插件化长出来的。
+LiMo 是一个知识管理系统。输入可以是网址、文本或文件，系统先用适配器提取正文，再让模型生成结构化的 Markdown 笔记。
+
+设计上有一条原则：核心保持简单，复杂能力通过插件长出来，而不是一开始就设计进去。
 
 ## 项目术语
 
-下面这几个词在本仓库里有固定含义，按字面直觉理解会写错代码。它们在全仓出现上千次，
-但此前没有一处定义，读到的人只能从上下文反推。改到相关模块前先对照这里。
+下面几个词在本仓库有固定含义。按字面直觉理解会写错代码，改相关模块前先对照这里。
 
-- 判据：一个能判定的条件。写出来之后，别人照着它应能得出同一个结论。
-  `result.get("status") == "done"` 是判据；「结果是否合理」不是。文档里凡是写
-  「判据是 X」，X 必须落到一个表达式或一个可观察的现象上。
-- 同源：两处必须用同一份实现，不能各写一份看起来一样的。判据写两份、常量抄两套、
-  编排脚本复刻被编排的脚本，都属于同源问题。它的失效形态是不报错，只静默分叉。
-- 落点：改一个功能时必须同时改到的那几处位置。漏一处通常不报错，只是行为不一致，
-  所以落点要成表列出（「导入与转录分开」那段列的九处就是一例）。
-- 收口：把散在几处的实现合并成唯一入口。与「同源」的分野：同源说的是「本来该统一
-  的两处」，收口说的是「统一之后留下的那个入口」。
-- 真相源：多份副本里哪一份权威，其余必须从它生成。`index.json` 是缓存不是真相源；
-  分类的真相源是 `{doc_dir}/meta.json` 与 `{root}/folders.json`。
-- 静默失效：不报错、测试也绿，但行为是错的。本仓库历次审计里绝大多数 P0/P1 都是
-  这一类（正文写进对方文件、占位文本流进索引、依赖穿透导致重渲染）。所以「有没有报错」
-  不能当作「有没有坏」的判据。
+- 判据：一个能判定的条件。写出来之后，别人照着它应该能得出同一个结论。`result.get("status") == "done"` 是判据，「结果是否合理」不是。文档里写「判据是 X」时，X 必须落到一个表达式或一个可观察的现象上。
+- 同源：两处必须用同一份实现，不能各写一份看起来一样的。判据写两份、常量抄两套、编排脚本复刻被编排的脚本，都是同源问题。它坏掉的时候不报错，只是静默分叉。
+- 落点：改一个功能时必须同时改到的那几处位置。漏一处通常不报错，只是行为不一致，所以落点要成表列出。「导入与转录分开」那段列的九处就是一例。
+- 收口：把散在几处的实现合并成唯一入口。它和同源的区别是：同源说的是本来该统一的两处，收口说的是统一之后留下的那个入口。
+- 真相源：多份副本里哪一份权威，其余必须从它生成。`index.json` 是缓存，不是真相源；分类的真相源是 `{doc_dir}/meta.json` 和 `{root}/folders.json`。
+- 静默失效：不报错、测试也绿，但行为是错的。本仓库历次审计里绝大多数 P0/P1 都是这一类，比如正文写进对方的文件、占位文本流进索引、依赖穿透导致重渲染。所以「有没有报错」不能当作「有没有坏」的判据。
 
 ## 设计哲学
 
 ### 口子原则（Keep core lean）
 
-核心系统只保留轻量、稳定、可控的能力；一切重依赖、协议风险、难维护、法律风险的能力通过插件口子接入，官方零维护。
+核心系统只保留轻量、稳定、可控的能力。重依赖、有协议风险、难维护或有法律风险的能力，一律通过插件口子接入，官方不承担维护。
 
-- 判断「内置 vs 插件」四标准：依赖重（打爆体积/难迭代）· 有协议问题（AGPL 污染核心）· 跨平台难维护（CPU/GPU/版本）· 有法律风险（平台 ToS/合规）→ 插件化
-- 已落地实例：whisper（CUDA 依赖）、Tesseract（280M 便携版 + tessdata）、docling（torch 2GB 无法打包）移出核心；pymupdf4llm（AGPL）进程外插件；核心只留 pypdfium2 / markitdown / dashscope 等轻量稳定引擎
-- 插件口子：`~/.limo/plugins/` + EnginePlugin v1（默认进程外 + trusted 例外），官方只维护契约 + 加载 + 文档。三族基类：`EnginePlugin`（doc/ocr/asr，「一个文件 → 一段文本」）、`EmbeddingPlugin`（embedding，「一组文本 → 一组向量」，进程外是常驻子进程，2026-10-27 加）与 `RerankPlugin`（rerank，「一个查询 + 一组候选 → 一组 `[下标, 分数]`」，同样常驻，2026-10-29 加）。三族的共同实质是「重依赖不进打包」，形状差别只是它们的契约差别；加一族时要同时改 `ENGINE_CATEGORIES` 与 `plugin_loader` 的适配器分派（只改前者 = 插件被以 doc 契约静默注册成功，见「引擎系统」rerank 段）
+判断一个能力该内置还是插件化，看四条：
+
+- 依赖重，会打爆打包体积或让迭代变慢。
+- 有协议问题，比如 AGPL 会污染核心。
+- 跨平台难维护，比如 CPU、GPU 或运行时版本差异。
+- 有法律风险，比如平台 ToS 或合规要求。
+
+命中任意一条，就走插件。
+
+已经移出核心的例子：whisper 因为 CUDA 依赖，Tesseract 因为 280M 便携版和 tessdata，docling 因为 torch 2GB 的体积；pymupdf4llm 因为 AGPL 改成进程外插件。核心只留 pypdfium2、markitdown、dashscope 这类轻量稳定的引擎。
+
+插件口子住在 `~/.limo/plugins/`，契约是 EnginePlugin v1，默认进程外，trusted 是例外。官方只维护契约、加载和文档。目前有三族基类：
+
+- `EnginePlugin` 管 doc、ocr、asr：一个文件进，一段文本出。
+- `EmbeddingPlugin` 管 embedding：一组文本进，一组向量出。进程外实现是常驻子进程，2026-10-27 加入。
+- `RerankPlugin` 管 rerank：一个查询加一组候选进，一组 `[下标, 分数]` 出。同样常驻，2026-10-29 加入。
+
+三族的共同点是重依赖不进打包，形状差别只是契约差别。新增一族时必须同时改 `ENGINE_CATEGORIES` 和 `plugin_loader` 的适配器分派。只改前者时，插件会以 doc 契约静默注册成功，零报错，但每次调用都在要求一个它永远收不到的文件路径。详见「引擎系统」的 rerank 段。
 
 ### 配套：失败显式化（No silent degradation）
 
-口子原则在核心内部的延伸，核心不仅外延轻，内在语义也干净：
-- 引擎绑定只取第一个，失败直接报错（无引擎降级链，2026-08-03 彻底移除）
-- 扫描件 OCR 失败占位带原因（不做静默妥协）
-- 不做隐式降级是原则；显式重试/备用是独立语义（大模型降级链、用户可配置降级链：后置）
+口子原则在核心内部的延伸。核心不仅外延要轻，内部语义也要干净。
+
+- 引擎绑定只取第一个，失败直接报错。2026-08-03 已彻底移除引擎降级链。
+- 扫描件 OCR 失败时，占位文本要带上原因，不做静默妥协。
+- 不做隐式降级是原则。显式重试和备用是另一回事，比如大模型降级链和用户可配置的降级链，这两项都后置。
 
 ## 设计语言
 
-LiMo 采用六轴主题系统，所有视觉元素通过 CSS 变量驱动，零硬编码色值：
+LiMo 的主题系统有六条轴，所有视觉元素都通过 CSS 变量驱动，没有硬编码色值。
 
 ```
 data-theme="light|dark"            ← 明暗极性
@@ -64,40 +72,30 @@ data-font="system|kaiti|wenkai|…" ← 阅读字体（5种，4系统+1web）
 | `--tk-*` 语义令牌 | 由 `data-theme` + `data-base` 联合驱动，所有组件引用此层 | `--tk-surface`, `--tk-elevated`, `--tk-border` |
 | `--md-*` Markdown 变量 | 全部从 `--tk-*` 或 accent/secondary HSL 派生，无独立硬编码 | `--md-h1`, `--md-code-bg`, `--md-blockquote-bg` |
 
-⚠️ 六轴的「数据」住在 [styles/theme-layer.css](frontend/src/styles/theme-layer.css)（2026-10-16 从 `index.css` 抽出）：
-它是纯声明层、零消费方选择器（26 套 accent 原语 + 派生 + 浅色底盘 + 14 条基调 + 暗色 + `--md-*` + 字体 + 纹理数据）。
-前端 `index.css` 用 `@import` 引入、后端导出 [export.py](backend/app/routers/export.py)::`_load_theme_layer_css()` 读同一份
-内联进导出 HTML，抽出去的理由就是「同一份数据要给两个宿主用」，往后端抄一份就是第二真相源。
-⚠️ 内部顺序即现状顺序，`[data-base]` 必须住在 `:root` 之后、`[data-theme=dark]` 之前（三者特异性同为 (0,1,0)、
-作用在同一元素，顺序即裁决），这条此前被写反过、整轴静默失效，别挪；有守卫钉着（`themeTokens.test.ts`）。
-⚠️ 派生型轴的陷阱见关键模式 #69（`--tk-accent` 这类 `var()` 派生必须在 `[data-accent]` 上自己重跑一次，
-继承传递的是计算值）；暗色块一律包在 `@media screen` 里（见 #70，纸永远是浅的）。
+六轴的样式数据只住在 [styles/theme-layer.css](frontend/src/styles/theme-layer.css)，2026-10-16 从 `index.css` 抽出来。它是一层纯声明，没有任何消费方选择器，里面有 26 套 accent 原语及派生、浅色底盘、14 条基调、暗色、`--md-*`、字体和纹理数据。
+
+前端 `index.css` 用 `@import` 引入它，后端导出 [export.py](backend/app/routers/export.py) 的 `_load_theme_layer_css()` 也读同一份，内联进导出的 HTML。抽出去的原因就是同一份数据要给两个宿主用；往后端抄一份就是第二真相源。
+
+内部顺序就是现状顺序：`[data-base]` 必须住在 `:root` 之后、`[data-theme=dark]` 之前。三者的特异性同为 (0,1,0)，作用在同一元素上，顺序决定谁生效。这条以前写反过，导致整轴静默失效，不要挪动；`themeTokens.test.ts` 有守卫钉着。
+
+派生型轴的陷阱见关键模式 #69：`--tk-accent` 这类 `var()` 派生必须在 `[data-accent]` 上自己重跑一次，因为继承传递的是计算值。暗色块一律包在 `@media screen` 里，见 #70，纸永远是浅的。
 
 关键约束：
 
-- 禁止硬编码色值：任何 CSS/TSX 不得出现 `#FFFFFF`, `#F5F5F7`, `#E8E8ED` 等裸 hex。全部通过 `--tk-*` 或 Tailwind token 引用。
-- JS 里只有 label，一个色值都不留（2026-10-16 起）：色块一律 `data-*` + `var()`（设置页四组色块 / 预设卡 / 向导预览块），
-  值与实机只有 CSS 一份 ⇒ 漂移从结构上不可能发生，也就不需要「两份值要同步」的守卫。
-  `ACCENT_SWATCH` / `TEXTURE_SWATCH` / `BASE_OPTIONS` 的色值字段已全部删除，别再建表（此前 `TEXTURE_SWATCH` 与实际底色 6/6 全不符、`ACCENT_SWATCH` 的亮度散在 13 种取值而实机恒 50%/62%，零守门人、静默漂移）。
-- 轴注册表 [lib/theme-axes.ts](frontend/src/lib/theme-axes.ts)：key / attr / storageKey / options / fallback / apply 一处收口。
-  加一条选择型轴 = 改 2 处（轴模块 + 注册表一行），启动链（`THEME_AXES.forEach(a => a.apply(a.saved()))`）与预设遍历自动覆盖。
-  明暗轴参与但 `apply` 带特化（还要设 `style.colorScheme` + 调 `applyOnAccent`）；纹理强度不进注册表（数值轴不是选择型，启动链里单独一行）。
-- github-markdown-light.css 覆盖：`main.tsx` 导入的第三方 CSS 硬编码了 `.markdown-body { background-color: #ffffff }` 和 `#f6f8fa` 等冷灰色。`index.css` 用 `!important` + `--tk-*` 变量全部覆盖。新增 markdown 背景样式时必须同步检查此文件。
-- 基调切换一致性：`data-base` 切换时所有 `--tk-*` 变量同步变化，`--md-*` 通过 `var()` 引用自动跟随。
-- 一键主题包：`THEME_PRESETS` 提供 20 个预设（护眼4/经典4/粉色4/雅致4/国风4），一键设置 base+accent+texture+font 四轴。
+- 禁止硬编码色值。任何 CSS 或 TSX 都不得出现 `#FFFFFF`、`#F5F5F7`、`#E8E8ED` 这类裸 hex，全部通过 `--tk-*` 或 Tailwind token 引用。
+- JS 里只留 label，不留任何色值。2026-10-16 起，色块一律用 `data-*` 加 `var()`，包括设置页四组色块、预设卡和向导预览块。值和实机只有 CSS 一份，漂移从结构上不可能发生，也就不需要「两份值要同步」的守卫。`ACCENT_SWATCH`、`TEXTURE_SWATCH`、`BASE_OPTIONS` 的色值字段已经全部删除，不要再建表。此前 `TEXTURE_SWATCH` 与实际底色 6/6 全不符，`ACCENT_SWATCH` 的亮度散在 13 种取值而实机恒为 50%/62%，没有守门人，静默漂移。
+- 轴注册表在 [lib/theme-axes.ts](frontend/src/lib/theme-axes.ts)：key、attr、storageKey、options、fallback、apply 一处收口。加一条选择型轴只需改两处，轴模块加注册表一行；启动链 `THEME_AXES.forEach(a => a.apply(a.saved()))` 和预设遍历会自动覆盖。明暗轴也参与，但 `apply` 带特化，还要设置 `style.colorScheme` 并调用 `applyOnAccent`；纹理强度不进注册表，它是数值轴不是选择型，启动链里单独一行。
+- github-markdown-light.css 的覆盖：`main.tsx` 导入的第三方 CSS 硬编码了 `.markdown-body { background-color: #ffffff }` 和 `#f6f8fa` 等冷灰色。`index.css` 用 `!important` 加 `--tk-*` 变量全部覆盖。新增 markdown 背景样式时必须同步检查这个文件。
+- 基调切换时，所有 `--tk-*` 变量同步变化，`--md-*` 通过 `var()` 自动跟随。
+- 一键主题包 `THEME_PRESETS` 提供 20 个预设（护眼 4、经典 4、粉色 4、雅致 4、国风 4），一次设置 base、accent、texture、font 四轴。
 
 ### 界面基调（14 种）
 
-`warm` 暖灰（默认）/ `neutral` 中性白 / `cream` 奶油 / `cool` 冷灰 / `rose` 玫瑰 /
-`sage` 鼠尾草 / `jade` 柔绿 / `amber` 琥珀 / `pearl` 珍珠白 / `mint` 薄荷 /
-`sand` 沙色 / `lilac` 丁香 / `cloud` 云白 / `blush` 腮红。
+`warm` 暖灰（默认）、`neutral` 中性白、`cream` 奶油、`cool` 冷灰、`rose` 玫瑰、`sage` 鼠尾草、`jade` 柔绿、`amber` 琥珀、`pearl` 珍珠白、`mint` 薄荷、`sand` 沙色、`lilac` 丁香、`cloud` 云白、`blush` 腮红。
 
-⚠️ 这里刻意不列色值。key 与中文名住 [lib/theme-base.ts](frontend/src/lib/theme-base.ts)
-的 `BASE_OPTIONS`，实际色值住 [styles/theme-layer.css](frontend/src/styles/theme-layer.css)
-的 `[data-base=…]` 块。本文档曾有一张 14 行的 hex 表（第三份副本），删掉它是因为照抄色值
-的文档改不动 CSS，CSS 调整后没人会回来改表，读文档的人就以为值变了。
+⚠️ 这里刻意不列色值。key 与中文名住在 [lib/theme-base.ts](frontend/src/lib/theme-base.ts) 的 `BASE_OPTIONS`，实际色值住在 [styles/theme-layer.css](frontend/src/styles/theme-layer.css) 的 `[data-base=…]` 块。本文档曾有一张 14 行的 hex 表，是第三份副本。删掉它是因为照抄色值的文档改不动 CSS，CSS 调整后没人会回来改表，读文档的人就会以为值变了。
 
-⚠️ 别拿 `theme-layer.css` 的 `data-base=` 选择器条数当基调数，它现在是 14 条（2026-10-16 起 `warm` 也显式写：它必须有一条真规则命中，否则设置页那张暖灰基调卡只能继承 `<html>` 的 `--tk-surface`，14 张里错 1 张）。它此前是 13 条（`warm` 走 `:root` 不写选择器，2026-10-11 实测踩到，「13 还是 14」正是这么分叉的）。唯一真相源是 [lib/theme-base.ts](frontend/src/lib/theme-base.ts) 的 `BASE_OPTIONS`（14 项）。同理 `data-accent=` 是 26 条（26 套全部显式写，无默认项）。
+⚠️ 别拿 `theme-layer.css` 的 `data-base=` 选择器条数当基调数。它现在是 14 条，因为 2026-10-16 起 `warm` 也显式写：它必须有一条真规则命中，否则设置页那张暖灰基调卡只能继承 `<html>` 的 `--tk-surface`，14 张里错 1 张。此前是 13 条，`warm` 走 `:root` 不写选择器，2026-10-11 实测踩到，「13 还是 14」就是这么分叉的。唯一真相源是 [lib/theme-base.ts](frontend/src/lib/theme-base.ts) 的 `BASE_OPTIONS`（14 项）。同理，`data-accent=` 是 26 条，26 套全部显式写，没有默认项。
 
 ## 文档索引
 
