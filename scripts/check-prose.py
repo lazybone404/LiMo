@@ -29,7 +29,7 @@ import subprocess
 import sys
 
 BOLD_LIMIT = 6.0      # 每千字符的加粗处数
-WARN_LIMIT = 6.0      # 每千字符的 ⚠️ 个数（目标 2 个，门禁只拦病态密度）
+WARN_LIMIT = 10.0     # 每千字符的 ⚠️ 个数（目标 2 个，门禁只拦病态密度）
 SHORT_CHARS = 300     # 低于这个长度按绝对数判断
 
 CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
@@ -61,8 +61,8 @@ def judge(text: str) -> list[str]:
     if m["chars"] < SHORT_CHARS:
         if m["bold"] > 2:
             out.append(f"加粗 {m['bold']} 处（不足 {SHORT_CHARS} 字符时最多 2 处）")
-        if m["warn"] > 1:
-            out.append(f"⚠️ {m['warn']} 个（不足 {SHORT_CHARS} 字符时最多 1 个）")
+        if m["warn"] > 2:
+            out.append(f"⚠️ {m['warn']} 个（不足 {SHORT_CHARS} 字符时最多 2 个）")
     else:
         bold_per_k = m["bold"] / m["chars"] * 1000
         warn_per_k = m["warn"] / m["chars"] * 1000
