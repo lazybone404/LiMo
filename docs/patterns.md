@@ -29,40 +29,70 @@
 
 ### 前端
 
-1. processingTasks 键格式：`{docId}__{kind}`，永不用裸 `docId` 查找。`clearDocTasks` 只清 store，必须先 `cancelTask` 再 `clearDocTasks`。详见 [frontend-patterns.md](frontend-patterns.md)。
-2. 取消操作：`cancelTask(docId)` 用裸 docId（非完整键），导入固定用 `"__import__"`。`createAbort` 注册的 key 必须与 `cancelTask` 的 key 一致。
-3. 所有 HTTP 请求：必须走 `apiUrl()` 或 `apiFetch()`。裸 `fetch('/api/...')` 在 Tauri 下失败。
-4. API Key 保存：`(val || undefined) ?? current` — 空字符串不是 nullish，会覆盖真实 key。
-5. 操作互斥：`lockOtherOps = retranscribing || imageProcessing`。Ctrl+G 拦截检查 `generating || processingTasks > 0`。
-6. query string 参数序列化：`streamGenerate` 中新增参数时必须在 `frontend/src/api/generate.ts` 加对应的 `params.set()`（⚠️ 早期版本这里写的是 `client.ts`，该文件已拆分，物理位置就是 `api/generate.ts`）。布尔/数字参数用 `!== undefined` 而非 truthiness，否则 `false`/`0` 被当作 falsy 跳过，后端收到默认值。已修复：`dedupe_enabled`、`unit_width`、`unit_height`、`save_quality`、`frame_quality_filter` 此前因缺失序列化从未生效。断链检查：`frontend/src/test/genParams.test.ts` 对新参数在 URL 里断言（不是断言「传了 options」，后者在漏 set 的实现下照样通过）。
-7. React 列表 key 唯一性：`React.Children.map` 会展平嵌套数组，若各子元素内部都用 `key={i}`（数组索引），展平后产生重复 key。使用 `React.useId()` 生成组件实例唯一前缀 `key={`${id}-${i}`}`。本次已修复：markdown-components 中 `p`/`li` 组件的时间戳 badge。
-8. 视频画面理解对标 BiliNote：「AI 画面理解」一个开关 = VL 管线 + 网格图发 LLM。网格图不嵌入笔记（对读者无意义）。不要恢复 formatImages/imageAnalyze/imageOptimize 三级嵌套。
+1. `processingTasks` 的键格式是 `{docId}__{kind}`。查找时永远不要用裸 `docId`，因为一个文档可能同时有多个任务。`clearDocTasks` 只清 store，必须先调用 `cancelTask`，再调用 `clearDocTasks`。详见 [frontend-patterns.md](frontend-patterns.md)。
+
+2. 取消操作分两种键。`cancelTask(docId)` 用的是裸 docId，不是完整键；导入任务固定用 `"__import__"`。`createAbort` 注册的 key 必须与 `cancelTask` 的 key 一致，否则取消信号找不到对应的请求。
+
+3. 所有 HTTP 请求都必须走 `apiUrl()` 或 `apiFetch()`。裸写 `fetch('/api/...')` 在 Tauri 打包环境下会失败，因为那里没有 Vite 的代理。
+
+4. 保存 API Key 时用 `(val || undefined) ?? current`。空字符串不是 nullish，直接写 `val ?? current` 会用空字符串覆盖真实 key。
+
+5. 操作互斥靠 `lockOtherOps = retranscribing || imageProcessing`。Ctrl+G 的拦截还要检查 `generating || processingTasks > 0`，两个条件缺一不可。
+
+6. `streamGenerate` 新增 query 参数时，必须在 `frontend/src/api/generate.ts` 里补对应的 `params.set()`。早期版本这里写的是 `client.ts`，文件拆分后物理位置就是 `api/generate.ts`。布尔和数字参数要用 `!== undefined` 判断，不能用 truthiness，否则 `false` 和 `0` 会被当成没传，后端收到默认值。此前 `dedupe_enabled`、`unit_width`、`unit_height`、`save_quality`、`frame_quality_filter` 都因为漏了序列化而从未生效。断链检查在 `frontend/src/test/genParams.test.ts`：断言新参数出现在 URL 里，不要断言「传了 options」，后者在漏 set 的实现下照样通过。
+
+7. React 列表的 key 必须唯一。`React.Children.map` 会展平嵌套数组，如果每个子元素内部都用 `key={i}`，展平后会产生重复 key。用 `React.useId()` 给组件实例生成唯一前缀，写成 `key={`${id}-${i}`}`。markdown-components 里 `p` 和 `li` 组件的时间戳 badge 曾经踩过这个坑。
+
+8. 视频画面理解对标 BiliNote。「AI 画面理解」只有一个开关，打开后走 VL 管线，把网格图发给 LLM。网格图不嵌入笔记，对读者没有意义。不要恢复 formatImages、imageAnalyze、imageOptimize 三级嵌套。
 
 ### 后端
 
-9. 信号量：`await guard.semaphore.acquire()` 后立即 `try:`，否则异常泄漏。
-10. 配置深拷贝：`DEFAULT_CONFIG` 必须 `copy.deepcopy()`，浅拷贝污染嵌套 dict。
-11. 引擎绑定合并：保存用增量合并，`null`=不修改，`[]`=清除绑定。
-12. 适配器错误：失败必须 `raise FatalError`，不要 `return AdapterOutput(engine="none")`。
-13. markdown→HTML 导出：移除 `nl2br` 扩展，GFM 特性（删除线/任务列表/表格前空行）用 `_preprocess_gfm()` 正则预处理，Pygments 可选依赖。详见 [export-pipeline.md](export-pipeline.md)。
-14. 引擎图片双模式：所有 Doc 引擎必须支持 `media_dir` 非空（写文件引用 `![alt](img_0001.png)`）和 `media_dir` 为空（内嵌 base64 `![alt](data:image/...;base64,...)`）两种模式。不可用 `if media_dir` 守卫静默跳过图片提取。已统一：PyPdfium2 / MarkItDown / DocxEngine / PptxEngine / ExcelEngine / EpubEngine。
-15. 本地引擎异步化：耗时引擎必须通过 `asyncio.to_thread` 调用以释放事件循环，否则 `_watch_disconnect` 协程被卡死无法 set cancel_event。引擎 `execute()` 内需逐段检查 `cancel_event.is_set()` 并在取消时抛 `FatalError`。新增耗时本地引擎时遵守此模式。
-16. prepare() 参数对称：`ContentPreparer.prepare()` 的 `send_to_llm` 和 `optimize_images` 参数在双产物路径和单产物路径必须保持一致。本次已修复：单产物路径此前漏传，导致「AI 分析图片」在只选 notes 或只选 polished 时静默失效。
-17. 图片优化覆盖率：`ContentPreparer` 中新增图片路径时，必须确保 `optimize_images` 同时覆盖「嵌入文本」和「发给 LLM」两个方向。本次已修复：VL 图片和文档 data URI 发给 LLM 时此前不走优化。
-18. 图片剥离占位符：base64 剥离后不能用 `![alt]`（Markdown 渲染成 `<img src="">`），改用 `[📷 alt]` 纯文本占位符。否则空 src 触发浏览器重载整页。
-19. screenshot 后处理双产物对称：`_post_process_screenshots` 必须同时应用于 polished 和 notes。`generate_both` 此前只处理 notes。本次已修复。
-20. 异常类导入完整性：新增 `raise FatalError`/`AppError` 等自定义异常时必须确认文件顶部有对应 import。PyInstaller 打包后不会通过间接导入自动补全。本次已修复：document.py（FatalError）、model.py（AppError）、export.py（shutil）。
-21. `appUrl()` 统一应用内 URL：前端所有图片组件（MarkdownImage / DocLibrary / VideoBanner）必须用 `appUrl()` 而非裸 URL。打包端无 Vite proxy，`/api/` 和 `/static/` 路径需转为 `http://127.0.0.1:7413` 绝对 URL。`apiUrl()` 仅用于 `/api/` 下的 fetch 请求。
-22. `async def` 全调用链 `await`：将同步函数改为 `async def` 后，必须检查所有调用点是否加 `await`。Python 不会为漏掉的 await 报编译错，静默返回 coroutine。本次已修复：video.py 三处 `_transcribe` 调用，两处漏 `await`。
-23. `subprocess.CREATE_NO_WINDOW`：所有 Windows 下 `subprocess.run/Popen` 调用必须加 `creationflags=subprocess.CREATE_NO_WINDOW`，否则 ffmpeg/yt-dlp 等会弹出 CMD 黑框。当前已涵盖 video.py、video_reader.py、video_helper.py、asr_cloud.py、export.py 共 5 个文件。新增 subprocess 调用时必须携带此 flag。
-24. 文件路径基于 `store.root`：打包环境下 `os.getcwd()` 指向 exe 所在目录而非数据目录。所有文件读写路径（截图、导出、临时文件等）必须基于 `store.root`。`StaticFiles` 挂载也应在 startup event 中用 `store.root` 动态计算路径，而非模块级 `os.getcwd()` 求值。
-25. `_watch_disconnect` 标准取消模式：5 个端点（generate/ingest/retranscribe/chat/process）均使用相同的 `_watch_disconnect` 闭包 + `cancel_event` + `disconnect_task` 模式。新增支持取消的 SSE/长时端点时复用此模式，保持 0.5s 检测间隔和 `finally` 清理逻辑一致。未来可提取为 `app/core/disconnect.py` 公共工具。
-26. 禁止函数内重复导入：不要在函数内部写已存在于模块顶部的 `from X import Y`。Python 解析到函数内的赋值语句后会将 `Y` 视为整个函数的局部变量，若函数内导入在条件分支中且条件未命中，函数内其他引用会抛出 `UnboundLocalError`。本次已修复：process.py:215、model.py:578 的 `EngineRegistry` 阴影导入。新增代码时：函数内仅导入模块级不存在的名称（如打破循环导入），且放在函数顶部无条件路径上。
-27. remark 插件顺序：`remarkMath` 必须在 `remarkGfm` 之前。否则公式内的 `_`（下标）和 `<`（`x_{<k}`）会被 GFM 先解释为斜体/HTML 标签 → `$$` 定界符破裂 → KaTeX 渲染失败。本次已修复：markdown-plugins.ts。
-28. 引擎绑定只取第一个：`engine_bindings` 列表只解析第一个可用引擎，失败直接报错（不再多引擎降级尝试）。扩展名兜底（pdf→pypdfium2 等）是默认行为，新用户无绑定时必须可用。引擎自动降级开关（`engine_auto_fallback`）已移除，用户换引擎去设置页手动改。LLM 降级（备用模型）是独立语义，仅 process.py 的 LLM→OCR 回退保留。
-29. `init_engines` 禁止每次启动覆盖配置：引擎初始化中的 `save_config` 会写全量配置到 config.yaml。若此调用在每次启动都触发，一旦内存中的 config 对象缺失敏感字段（API Key 等），这些字段将永久丢失。本次已修复：ASR 绑定逻辑从「强制先删后插重排」改为「仅空列表初始化」，确保后续启动 asr_changed=False。新增引擎/绑定变更时才保存。
-30. FastAPI Depends 依赖注入：用 `store=Depends(get_store)` 替代函数体内 `request.app.state.store`，消除样板代码。`app/core/dependencies.py` 提供 `get_store / get_config / get_guard / get_config_lock / get_query_service` 五个依赖。19 个路由模块中 18 个已用（`references.py` 两者都没用）；仍有 `request.app.state` 残留的是 `generate.py`（7 处）/ `ingest.py`（3 处）/ `search.py`（1 处），⚠️ 「有残留」与「已用 Depends」不互斥（同一文件里部分函数仍走 `app.state`），别把前者读成「这个模块没迁移」。新增路由一律用 Depends，勿再写 `request.app.state`。⚠️ 写这类计数前先跑 `ls` + `grep`，本条曾把 ingest 记成「已迁移」，2026-10-11 又因新增 `classify.py` 而整体滞后一档（当时写的是 18/17）。
-31. disconnect_watcher 客户端断连监测：`app/core/disconnect.py` 提供 `@asynccontextmanager` 封装的 `disconnect_watcher(request, cancel_event)`。替换了 5 个路由中 ~45 行重复的 `_watch_disconnect` 实现，修复了 process.py 资源泄漏和 chat.py 缺 await 两个 bug。新增长时端点时复用此工具。
+9. `await guard.semaphore.acquire()` 之后要立刻进入 `try:`，否则中间抛异常会泄漏槽位。
+
+10. `DEFAULT_CONFIG` 必须用 `copy.deepcopy()`。浅拷贝会让嵌套 dict 被后续修改污染，而默认配置是全局的。
+
+11. 保存引擎绑定用增量合并。`null` 表示不修改，`[]` 表示清除绑定，两者不能混。
+
+12. 适配器失败必须 `raise FatalError`，不要 `return AdapterOutput(engine="none")`，后者会让失败看起来像成功。
+
+13. 导出 Markdown 到 HTML 时不要用 `nl2br` 扩展。GFM 的删除线、任务列表、表格前空行由 `_preprocess_gfm()` 正则预处理，Pygments 是可选依赖。详见 [export-pipeline.md](export-pipeline.md)。
+
+14. 所有 Doc 引擎必须同时支持两种图片模式。`media_dir` 非空时写文件并引用 `![alt](img_0001.png)`，为空时内嵌 base64。不要用 `if media_dir` 守卫跳过图片提取，那会静默丢图。已经统一的有 PyPdfium2、MarkItDown、DocxEngine、PptxEngine、ExcelEngine、EpubEngine。
+
+15. 耗时的本地引擎必须通过 `asyncio.to_thread` 调用，释放事件循环。否则 `_watch_disconnect` 协程会被卡死，无法 set cancel_event。引擎的 `execute()` 里要逐段检查 `cancel_event.is_set()`，取消时抛 `FatalError`。新增耗时本地引擎时照这个模式做。
+
+16. `ContentPreparer.prepare()` 的 `send_to_llm` 和 `optimize_images` 参数，在双产物路径和单产物路径必须一致。单产物路径此前漏传，导致只选 notes 或只选 polished 时「AI 分析图片」静默失效。
+
+17. `ContentPreparer` 新增图片路径时，`optimize_images` 必须同时覆盖「嵌入文本」和「发给 LLM」两个方向。VL 图片和文档 data URI 发给 LLM 时此前不走优化。
+
+18. base64 剥离后的占位符不能用 `![alt]`，Markdown 会把它渲染成 `<img src="">`，空 src 触发浏览器重载整页。改用纯文本 `[📷 alt]`。
+
+19. `_post_process_screenshots` 必须同时应用到 polished 和 notes。`generate_both` 此前只处理 notes，另一侧的截图没有被后处理。
+
+20. 新增 `raise FatalError`、`AppError` 这类自定义异常时，必须确认文件顶部有对应 import。PyInstaller 打包后不会通过间接导入自动补全。document.py 缺 FatalError、model.py 缺 AppError、export.py 缺 shutil，都是这样暴露的。
+
+21. 前端所有图片组件，包括 MarkdownImage、DocLibrary、VideoBanner，都必须用 `appUrl()`，不能直接用裸 URL。打包端没有 Vite proxy，`/api/` 和 `/static/` 要转成 `http://127.0.0.1:7413` 的绝对地址。`apiUrl()` 只用于 `/api/` 下的 fetch 请求。
+
+22. 把同步函数改成 `async def` 之后，必须检查所有调用点有没有加 `await`。Python 不会为漏掉的 await 报编译错，只会静默返回 coroutine。video.py 三处 `_transcribe` 调用里曾有两处漏了 await。
+
+23. Windows 下所有 `subprocess.run` 和 `Popen` 调用都必须加 `creationflags=subprocess.CREATE_NO_WINDOW`，否则 ffmpeg、yt-dlp 会弹出 CMD 黑框。当前覆盖 video.py、video_reader.py、video_helper.py、asr_cloud.py、export.py 五个文件。新增 subprocess 调用时也要带上。
+
+24. 文件读写路径必须基于 `store.root`。打包环境下 `os.getcwd()` 指向 exe 所在目录，不是数据目录。截图、导出、临时文件都不例外。`StaticFiles` 的挂载也应在 startup event 里用 `store.root` 动态计算，不要在模块级用 `os.getcwd()` 求值。
+
+25. 五个支持取消的端点，包括 generate、ingest、retranscribe、chat、process，都使用同一套 `_watch_disconnect` 闭包加 `cancel_event`、`disconnect_task` 模式。新增支持取消的 SSE 或长时端点时复用它，保持 0.5 秒检测间隔和 `finally` 清理逻辑一致。未来可以提取成 `app/core/disconnect.py` 的公共工具。
+
+26. 不要在函数内部重复导入模块顶部已经存在的名字。Python 解析到函数内的赋值语句后，会把这个名字当成整个函数的局部变量；如果导入在条件分支里且条件没命中，函数内其他引用会抛 `UnboundLocalError`。process.py:215 和 model.py:578 的 `EngineRegistry` 阴影导入就是这样。新增代码时，函数内只导入模块级不存在的名字，比如为了打破循环导入，并且放在函数顶部无条件执行的路径上。
+
+27. remark 插件顺序：`remarkMath` 必须在 `remarkGfm` 之前。否则公式里的 `_`（下标）和 `<`（如 `x_{<k}`）会先被 GFM 解释成斜体或 HTML 标签，`$$` 定界符破裂，KaTeX 渲染失败。markdown-plugins.ts 已经按这个顺序改过。
+
+28. `engine_bindings` 列表只解析第一个可用引擎，失败直接报错，不再尝试多个引擎降级。扩展名兜底，比如 pdf 到 pypdfium2，是默认行为，新用户没有绑定时必须可用。`engine_auto_fallback` 开关已经移除，用户要换引擎去设置页手动改。LLM 降级是另一回事，只有 process.py 的 LLM 到 OCR 回退保留。
+
+29. `init_engines` 不能在每次启动时覆盖配置。引擎初始化里的 `save_config` 会把全量配置写回 config.yaml；如果每次启动都触发，一旦内存里的 config 缺少敏感字段，比如 API Key，这些字段就会永久丢失。ASR 绑定逻辑已经改成「仅空列表时初始化」，后续启动 `asr_changed=False`。只有新增引擎或绑定变更时才保存。
+
+30. FastAPI 路由优先用 `store=Depends(get_store)`，不要写 `request.app.state.store`。`app/core/dependencies.py` 提供 `get_store`、`get_config`、`get_guard`、`get_config_lock`、`get_query_service` 五个依赖。当前 21 个路由模块里有 20 个用 `Depends`，`references.py` 两者都没用。仍在代码里读 `request.app.state` 的是 `generate.py`、`ingest.py`、`markdown_edit.py`、`search.py` 和 `plugins.py`。注意「有 app.state 残留」和「已用 Depends」不互斥，同一个文件里可能部分函数仍走 app.state，别把前者读成「这个模块没迁移」。`chat.py` 只有 docstring 提到 app.state，按 grep 计数会多算一个。新增路由一律用 Depends。写这类数字前先跑 `ls backend/app/routers/*.py` 和 `grep -l`，本条曾把 ingest 记成已迁移，2026-10-11 又因为新增 `classify.py` 整体滞后一档。
+
+31. 客户端断连监测统一用 `app/core/disconnect.py` 的 `disconnect_watcher(request, cancel_event)`，它是 `@asynccontextmanager` 封装。它替换了 5 个路由里约 45 行重复的 `_watch_disconnect`，修掉了 process.py 的资源泄漏和 chat.py 缺 await 两个 bug。新增长时端点时复用它。
+
 32. 适配器一请求一实例：`AdapterRegistry` 存类（`register(VideoAdapter)`），`route()` 命中前 `cls()` 实例化，单例实例的 `cookies`/`_engine_config`（含 `cancel_event`）会被并发导入互相覆盖。适配器 `accept()` 是纯输入判断（无实例状态），`name` 是类属性。本次已修复：registry.py + adapters/__init__.py。
 33. CORS Origin 白名单：本地后端禁止 `allow_origin_regex=".*"`（任意网页可跨站读本地数据）。白名单必须含 Tauri v2 生产的 `http://tauri.localhost`（Windows WebView2 实测 origin）+ `https://tauri.localhost` + `tauri://localhost` + 本机 localhost 任意端口；`_ForceCORSMiddleware` 仅对白名单 origin 回显凭证。本次已修复：main.py（2026-08-02 曾漏 `http://tauri.localhost` 导致打包版全接口 CORS 拦截）。
 34. app 内置欢迎文档同步：PreviewArea 空态欢迎页（2026-08-16 改造为 LiMo 三产物形态：`WELCOME_NOTES`=笔记（欢迎简介）/ `WELCOME_POLISHED`=整理版原文（开发者功能）/ `WELCOME_TRANSCRIPT`=转录（更新记录），`frontend/src/components/preview/PreviewArea.tsx` 模块级常量 + `welcomeTab` 三 tab 切换）在新增/移除功能时必须同步更新，它面向新用户展示当前能力，曾因未同步而过时（如缺失插件系统/参考文件）。判断标准：改动影响「导入/转录/生成/导出/插件」任一能力时，检查此文档。⚠️ 三份内容都是模板字符串，正文里写反引号会提前终止字符串，而报错发生在解析阶段（整个模块加载失败），症状与「你改的那句话」毫无关系（2026-09-25 在 Welcome 文案里写 `Ctrl+K` 踩过）。

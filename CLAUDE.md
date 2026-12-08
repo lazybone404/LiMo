@@ -530,14 +530,14 @@ RSS 和 Atom 在 2026-10-29 加入，走 WebpageAdapter 的内部分支，不新
 
 FastAPI 依赖注入在 `app/core/dependencies.py`，提供 `get_store`、`get_config`、`get_guard`、`get_config_lock`、`get_query_service`、`get_search_engine`、`get_job_queue`，用来消除路由函数里 `request.app.state.xxx` 的样板代码。
 
-20 个路由模块里有 19 个用 `Depends`。`references.py` 两者都没用，它只有进程内暂存，不碰 store 和 config，本来就不需要。还在读 `request.app.state` 的有 5 个：
+21 个路由模块里有 20 个用 `Depends`。`references.py` 两者都没用，它只有进程内暂存，不碰 store 和 config，本来就不需要。还在读 `request.app.state` 的有 5 个：
 
 - `generate.py` 和 `ingest.py`。
 - `markdown_edit.py`，`update_index` 用 `getattr(..., None)` 兜底。那个 `None` 是有意的：检索坏了不应该让编辑保存失败。
 - `search.py`，同样形态。`vector_store`、`vector_runtime`、`rerank_*`、`vector_worker` 这些可选子系统必须能缺席。
 - `plugins.py`，这是刻意的例外。`install_deps` 用 `request.app.state.job_queue` 而不是 `Depends`，因为依赖解析发生在函数体之前，最小测试 app 里没有 startup 就会 500，会抢在 `ensure_trusted_request` 之前失败，打破「守卫先于存在性校验」那条保证。别的路由没有这个顺序要求，不要顺手统一。
 
-计数以 `ls backend/app/routers/*.py`、`grep -l "Depends("` 和 `grep -c "app\.state"` 的输出为准。这个 `ls` 会把 `__init__.py` 算进去，所以文件数等于模块数加一；2026-11-10 实测 21 个文件，即 20 个模块加 `__init__.py`，`Depends(` 命中 19 个。grep 认不出注释，`chat.py` 和 `search.py` 里有若干行是注释或 docstring 在讨论 `app.state`，按命中数读会多算。此前写的「15 个里 12 个已迁移」「3 个残留」都是同一类错误，模式 #54 说的就是这件事：有几处同源是搜索题，写数字前先跑一遍计数。
+计数以 `ls backend/app/routers/*.py`、`grep -l "Depends("` 和 `grep -c "app\.state"` 的输出为准。这个 `ls` 会把 `__init__.py` 算进去，所以文件数等于模块数加一；2026-12-09 实测 22 个文件，即 21 个模块加 `__init__.py`，`Depends(` 命中 20 个。grep 认不出注释，`chat.py` 里只有 docstring 提到 `app.state`，按命中数读会多算。此前写的「15 个里 12 个已迁移」「3 个残留」都是同一类错误，模式 #54 说的就是这件事：有几处同源是搜索题，写数字前先跑一遍计数。
 
 ### 只读命令行（`limo`）与 MCP 服务端
 
