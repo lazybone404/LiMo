@@ -73,6 +73,8 @@
 | ✅ | 视频帧提取 | ffmpeg 抽帧 + 网格拼接 + 去重（无 opencv 依赖） |
 | ✅ | 模糊帧过滤 | Laplacian 方差 + 熵 + 边缘密度评分，丢弃低质量帧 |
 | ✅ | 插件系统 | EnginePlugin v1 进程外（默认）/trusted 例外 + 一键安装依赖（镜像源）+ 三方插件发布（pymupdf4llm）。官方模板四份（[examples/](../backend/plugins/examples/README.md)）：pymupdf4llm PDF / faster-whisper 本地语音转写 / tesseract 本地 OCR / trusted 进程内；每份都带 `precheck` 就绪自检（进程外 `probe_venv`、进程内 `probe`，选错方向 = 装好了却显示不可用） |
+| 🟡 | 画面字幕 OCR（2026-12-09 原型） | 无音轨、无字幕轨但有烧录字幕的视频：取帧 → 自动字幕带 → 二值化去重 → 批量拼图 → OCR → 按行切回。原型实测 90 秒片段 32 条带 / 2 次调用 / 本地 RapidOCR 17.5 秒 / 合成素材 CER 2.4%；985 秒外推约 350 条 / 18 次调用 / 本地约 2.5 分钟，云 OCR 不到 0.02 元。⚠️ 这是第三条转录策略，不能替代有音轨时的 ASR；批量只对单行字幕可靠，多行退回逐条；OCR 不可用或全部低置信度时必须显式失败，不能写空正文。未接入主链路，原型在本地 `_experiments/10-quote-card/`（不入库） |
+| ❌ | 本地引擎运行契约 | embedding/rerank 已有 `precheck`/`warmup`/`release`，whisper、Tesseract、RapidOCR 没有统一生命周期；模型反复加载、并发争抢、内存释放各写各的。计划先量 whisper / Tesseract / RapidOCR / 本地 embedding 的加载时间、常驻内存与并发争抢，再决定是否抽 `LocalLifecycle` 与运行时池（按引擎的并发/内存预算、空闲释放、LRU 驱逐）。触发条件：模型加载占单次调用显著比例，或出现第二个消费方；不预判，先测量 |
 
 ### ✨ LLM 生成
 
