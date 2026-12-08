@@ -74,7 +74,7 @@
 | ✅ | 模糊帧过滤 | Laplacian 方差 + 熵 + 边缘密度评分，丢弃低质量帧 |
 | ✅ | 插件系统 | EnginePlugin v1 进程外（默认）/trusted 例外 + 一键安装依赖（镜像源）+ 三方插件发布（pymupdf4llm）。官方模板四份（[examples/](../backend/plugins/examples/README.md)）：pymupdf4llm PDF / faster-whisper 本地语音转写 / tesseract 本地 OCR / trusted 进程内；每份都带 `precheck` 就绪自检（进程外 `probe_venv`、进程内 `probe`，选错方向 = 装好了却显示不可用） |
 | 🟡 | 画面字幕识别（2026-12-09 原型） | 无音轨、无字幕轨但有烧录字幕的视频：取帧 → 自动字幕带 → 二值化去重 → 批量拼图 → OCR → 按行切回。原型实测 90 秒片段 32 条带 / 2 次调用 / 本地 RapidOCR 17.5 秒 / 合成素材 CER 2.4%；985 秒外推约 350 条 / 18 次调用 / 本地约 2.5 分钟，云 OCR 不到 0.02 元。⚠️ 这是第三条转录策略，不能替代有音轨时的 ASR；批量只对单行字幕可靠，多行退回逐条；OCR 不可用或全部低置信度时必须显式失败，不能写空正文。未接入主链路，原型在本地 `_experiments/10-quote-card/`（不入库）。设计与交互见 [frame-subtitle.md](frame-subtitle.md) |
-| ❌ | 本地引擎接入约定（2026-12-09） | 目的只是让本地引擎好接，不做调度框架。先固定三件事：模型文件与依赖由插件声明的 `precheck` 一次报清；`warmup`/`release` 作为可选钩子、默认空实现，whisper、Tesseract、RapidOCR 按需实现；结果契约仍按族（`OCRResult` / `TranscriptResult`），不合并。不预设常驻进程、内存预算或按引擎并发，等实测加载时间占大头、或出现第二个消费方再谈 |
+| ❌ | 本地引擎接入约定（2026-12-09） | 目的只是让本地引擎好接，不做调度框架。先固定三件事：模型文件与依赖由插件声明的 `precheck` 一次报清；`warmup`/`release` 作为可选钩子、默认空实现，whisper、Tesseract、RapidOCR 按需实现；结果契约仍按族（`OCRResult` / `TranscriptResult`），不合并。不预设完整运行时池，但本地引擎和插件变多时要防内存颠簸：启动不预加载模型；常驻只给实测高频且加载昂贵的引擎；插件可声明 `estimated_memory_mb`；空闲释放加超预算 LRU 驱逐；预算不足时排队或显式失败，不 OOM。先量启动时间、常驻 RSS、并发下的输入延迟，再决定是否做池子 |
 
 ### ✨ LLM 生成
 
