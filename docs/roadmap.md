@@ -126,6 +126,17 @@
 | ✅ | 上下文管理 | 模型窗口感知预算（context_window 四层解析）+ 历史 token 反向裁剪 + 长对话 LLM 压缩 + 前端 token 占用进度/费用显示 + clearContext + 429 重试 |
 | ✅ | 回答形态卡片（2026-10-11；2026-10-12 扩到七种 + 视觉跟随 + 两个交互） | 对话侧 `limo-block`：`card-group`（并列比较 2–4 个同级对象 → 并排卡片）/ `follow-up`（2–4 个下一步问题 → 可点 chip，点了直接发送）/ `info`（信息卡）/ `digest`（摘要卡），后两种 2026-10-11 补；2026-10-12 再补 `caution`（注意事项）/ `how-to`（操作步骤，有序列表）/ `quote`（引用出处）→ 共七种，规范含总量闸门（这些块合计不超两块）。⚠️ 视觉跟随卡片方案：容器级属性（border / radius / bg / shadow）消费 `--card-*`（与产物侧章节卡片同一套 8 方案），尺寸级保持 em（`--card-padding` 是 `22px 26px` 的宽栏值，浮窗里会撑爆）；零 JS 改动（初值在裸 `:root`、`paper` 下不删变量）。⚠️ 两个交互：卡片整体复制（`card-group` 每卡 + `caution`/`how-to`/`quote` 外壳；`info`/`digest` 刻意不加）+ 追问换一批（`POST /api/chat/followups` 无状态端点 + `ChatFollowUpList.onRefresh` 缺省不渲染按钮 + 失败保留原有那批）。⚠️ 只共享判据不共享渲染器（新组件 `ChatMarkerContent`，不复用产物侧 `MarkerContent`，它会波及全部历史消息）；⚠️ 流式半截标记行整行抑制；`.md` 导出与复制剥离、`.json`/存储/LLM 历史保留；规范走 `agent/prompts/formats.md`（第四层，无条件注入）。⚠️ 追问卡片（2026-10-11）：升为用户可选 + 选了必定有，开关（`lib/chat-prefs.ts`，默认关 = 零回归）开启后由 `agent/followup.py` 独立补调一次 LLM（Dify 同款）并推 `followup` 事件（推在 `done` 之后）；判据 `has_usable_followup`（有块且抽得出问题，空壳块会让补调被跳过）；追问独立字段存放（`ChatMsg.followUps` → 会话 `follow_ups`）不写进 `content` ⇒ 导出天然不含候选；追问的追问天然成立（点 chip 走 `sendMessage`）；气泡内部末尾 + 默认展开可折叠 |
 
+### 📈 用量与成本
+
+| 状态 | 功能 | 说明 |
+|------|------|------|
+| 🟡 | 对话用量采集 | 前端已经有 `lastUsage` / `totalUsage` 和输入区的「本轮」显示，但后端从不请求 `include_usage`，`done.usage` 一次都没发过；`core/pricing.py` 的注释说对话侧会用，实际只有生成侧在用。第一阶段：`llm/service.py` 的 `stream` 传 `include_usage`，把 provider 的 prompt/completion 以及可选的 cached/reasoning 一起回调；`AgentRunner` 累加一轮内的多次模型调用；`chat.py` 的 `done` 带 usage；金额复用 `pricing.py`，不另写单价 |
+| ❌ | 逐条消息用量 | 现在只有输入区的「本轮」显示，切走或重开就看不到。计划把 usage 存进 `ChatMsg`，每条 assistant 回答下面一个 chip（↑输入 ↓输出 · 金额）；provider 没回 usage 时标 `≈`，不显示 0；只配了一侧单价时只显示 token |
+| ❌ | 会话累计与用量页 | `totalUsage` 已经在 store 里但没有展示。计划加会话累计，以及设置页的用量页：今天 / 7 天 / 30 天、按模型和场景分组、一条时间序列；本地 SQLite `usage_events`，字段含 cost_source 与单价快照，历史成本不随后来改价重算 |
+| ❌ | 成本来源与缓存桶 | provider 报了成本就用 provider 的，标来源；没报才用本地单价估算并标 `≈`。cached token 单独成桶，不能既算输入又算缓存。前端现在的 `priceIn ?? 0` 会把只配一侧单价算成偏小的金额，要改成两侧都配才显示 |
+| ❌ | 可选预算提醒 | 只提醒不拦截。不做多用户、虚拟 key、团队预算、完整 trace 和云端面板；这些是 LiteLLM / Langfuse 的多用户能力，LiMo 是单机应用，用不上 |
+| 参考 | Langfuse / LiteLLM / LibreChat / Open WebUI | 借用法：分桶记录 usage 与 cost、成本快照、单条 chip、会话累计、缺失标 `≈`；不借多用户计费与云端 observability。来源为各项目文档，检索 2026-12-09，未逐项在本机复现 |
+
 ### 📊 图表生成（2026-08-16 建立，2026-09-19 语义化布局 + 多图）
 
 > AI 审核（原事实验证）已随方案「图表功能与 fact_check 移除」下架转历史，后端 fact_check/review/evidence 删除、前端 fact_check tab 移除，历史 fact_check.md 产物保留不删（无读取入口）。旧实现记录见 CHANGELOG 2026-07-15 起条目。
