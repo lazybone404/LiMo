@@ -140,7 +140,7 @@ data-font="system|kaiti|wenkai|…" ← 阅读字体（5种，4系统+1web）
 
 ## 版本号管理
 
-全局版本号定义在根目录 [`VERSION`](VERSION) 文件中，通过 [`scripts/sync-version.py`](scripts/sync-version.py) 同步到 7 处：
+全局版本号只写在根目录的 [`VERSION`](VERSION) 里，再由 [`scripts/sync-version.py`](scripts/sync-version.py) 同步到另外 7 个文件：
 
 | 位置 | 说明 |
 |------|------|
@@ -153,9 +153,9 @@ data-font="system|kaiti|wenkai|…" ← 阅读字体（5种，4系统+1web）
 | `backend/app/routers/capabilities.py` | capabilities API 返回 |
 | `docs/STATUS.md` | 文档版本号 |
 
-遵循 SemVer 语义化版本：`MAJOR.MINOR.PATCH`
+版本号遵循 SemVer，格式是 `MAJOR.MINOR.PATCH`。
 
-> ⚠️ 递增惯例：默认只推 patch（`0.4.5` → `0.4.6`）。本项目的版本号实际承担「本地打包序号」的角色，不因「本轮是新增功能」就升 minor，只有用户明确要求推大版本时才升。要升 minor/major 先问，勿自行判断「这次改动够大」。（2026-09-25 用户明确：「版本号最好每次只推进小版本除非我要求推进大版本」；此前 `5c7c6a1` 按 SemVer 自行升到 0.5.0 随即被 `d50b175` 降回 0.4.5 再打包。）
+递增惯例是默认只推 patch，比如 `0.4.5` 到 `0.4.6`。本项目的版本号实际承担本地打包序号的作用，不因为本轮新增了功能就升 minor。只有用户明确要求推大版本时才升；要升 minor 或 major 先问，不要自行判断「这次改动够大」。2026-09-25 用户明确过这一点。此前 `5c7c6a1` 曾按 SemVer 自行升到 0.5.0，随即被 `d50b175` 降回 0.4.5 再打包。
 
 ```bash
 # 查看当前版本
@@ -182,17 +182,17 @@ python scripts/sync-version.py --check
 python scripts/sync-version.py
 ```
 
-> 禁止手动修改任何文件的版本号，一律通过 `sync-version.py` 更新。
+禁止手动修改任何文件的版本号，一律通过 `sync-version.py` 更新。
 
-## 发行规则（2026-08-01 起）
+## 发行规则
 
-核心原则：打包 ≠ 发布。 每次打包完成后，只有用户主动提出"上传发行版/发布"才能执行上传。打包是本地动作，上传是对外动作（GitHub Release，不可逆）。
+打包不等于发布。每次打包完成后，只有用户主动提出「上传发行版」或「发布」，才能执行上传。打包是本地动作，上传是对外动作，GitHub Release 不可逆。
 
-本机最多留两个版本的安装包（2026-11-17 起）。打包的最后一步跑
-`python scripts/release.py --prune`，它按文件名里的版本号保留最新两套、删掉更旧的；
-判据与理由见 [BUILD.md](docs/BUILD.md) 的「4. 清理旧安装包」。
+本机最多保留两个版本的安装包（2026-11-17 起）。打包的最后一步跑 `python scripts/release.py --prune`，它按文件名里的版本号保留最新两套，删掉更旧的。判据与理由见 [BUILD.md](docs/BUILD.md) 的「4. 清理旧安装包」。
 
-### 发布门禁（全部通过才允许发布）
+### 发布门禁
+
+全部通过才允许发布。
 
 | # | 门禁 | 检查方式 |
 |---|------|---------|
@@ -200,20 +200,15 @@ python scripts/sync-version.py
 | 2 | 验证门禁 | 后端测试全绿 + 前端测试全绿 + exe 启动 health 200 + 核心链路冒烟（导入→生成→导出） |
 | 3 | 文档同步 | `python scripts/changelog-build.py --write` 生成 `docs/changelog/releases/v{VERSION}.md` 并改写成用户视角（四条改写规则见 [CHANGELOG.md](docs/CHANGELOG.md) 头部）；STATUS 版本号已同步 |
 | 4 | Tag + Notes + 校验 | 打 `v{VERSION}` tag；Release notes 取自第 3 条那份文件；附安装包 SHA256 校验和 |
-| 5 | 更新门禁 | `python scripts/release.py --check`；Release 上必须同时有 NSIS 安装包、它的 `.sig`、MSI、它的 `.sig` 与 `latest.json` 五样（两种格式都发，2026-11-12 起）。`latest.json` 要写三个键：`windows-x86_64-nsis` / `windows-x86_64-msi` / 兜底的 `windows-x86_64`，客户端按自己当初怎么装的取对应包（`bundle_type()` 由 bundler 逐格式 patch 进二进制），缺键时会回落拿错包、两份并存 |
+| 5 | 更新门禁 | `python scripts/release.py --check`；Release 上必须同时有 NSIS 安装包、它的 `.sig`、MSI、它的 `.sig` 与 `latest.json` 五样（两种格式都发，2026-11-12 起）。`latest.json` 要写三个键：`windows-x86_64-nsis`、`windows-x86_64-msi` 和兜底的 `windows-x86_64`。客户端按自己当初怎么装的取对应包（`bundle_type()` 由 bundler 逐格式 patch 进二进制），缺键时会回落拿错包，两份并存 |
 
-⚠️ 第 5 条漏了是静默失效：没有 `latest.json` 或 `signature` 为空时，客户端只会认为
-「没有新版本」，继续用旧版，全程不报错。发版构建要走
-`npx tauri build --config src-tauri/tauri.release.conf.json`（日常 `npx tauri build`
-不签名），细节见 [BUILD.md](docs/BUILD.md) 的「发版：签名与 `latest.json`」。
+第 5 条漏了是静默失效。没有 `latest.json`，或者 `signature` 为空，客户端只会认为没有新版本，继续用旧版，全程不报错。发版构建要走 `npx tauri build --config src-tauri/tauri.release.conf.json`，日常的 `npx tauri build` 不签名。细节见 [BUILD.md](docs/BUILD.md) 的「发版：签名与 `latest.json`」。
 
 ### 发布动作
 
-用户提出发布后 → 先展示门禁清单（版本/验证/文档/tag 状态）→ 用户确认 → 才执行：
-`git tag v{VERSION}` → `gh release create v{VERSION}`（notes 取自 `docs/changelog/releases/v{VERSION}.md`）→ 上传 NSIS/MSI 安装包 + SHA256。
-自动更新另需随安装包一起上传 `LiMo_{v}_x64-setup.exe.sig`、
-`LiMo_{v}_x64_en-US.msi.sig` 与 `dist-release/latest.json`
-（`python scripts/release.py --print-upload` 直接打印含这五样文件的完整命令）。
+用户提出发布后，先展示门禁清单，包括版本、验证、文档和 tag 状态。用户确认后才执行：`git tag v{VERSION}`，然后 `gh release create v{VERSION}`，notes 取自 `docs/changelog/releases/v{VERSION}.md`，再上传 NSIS 和 MSI 安装包以及 SHA256。
+
+自动更新还要随安装包上传 `LiMo_{v}_x64-setup.exe.sig`、`LiMo_{v}_x64_en-US.msi.sig` 和 `dist-release/latest.json`。`python scripts/release.py --print-upload` 会直接打印包含这五样文件的完整命令。
 
 ## 提交纪律
 
@@ -489,13 +484,9 @@ python scripts/probe-models.py --no-proxy          # 代理软件没开时直连
 
 ## 架构
 
-### 管道总览（三条下游 + 合成回流）
+### 管道总览
 
-> 正文已外移到 [docs/pipelines.md](docs/pipelines.md)（2026-11-07）。那里有：四条管道的
-> 完整数据流、双产物并行、产物版本归档、合成管道（Step 0 分叉 / 预算 / 超窗分层 / 维度 /
-> 原料 / 证据块）、文档库与检索、生成闸门、智能分类。改任何一条管道先读它。
-
-一份 transcript → 三条下游；合成管道是 N 份 → 一份的回流，产物再走一遍生成管道。
+一份 transcript 会流向三条下游。合成管道是 N 份合成一份的回流，产物再走一遍生成管道。正文在 [docs/pipelines.md](docs/pipelines.md)，包括四条管道的完整数据流、双产物并行、产物版本归档、合成管道的分叉与预算、文档库与检索、生成闸门和智能分类。改任何一条管道前先读它。
 
 ```
 输入 → Adapter.adapt() → RawTranscript → 存 transcript
@@ -504,145 +495,108 @@ python scripts/probe-models.py --no-proxy          # 代理软件没开时直连
                     └─→ LLM Chat（AgentRunner → conversations/）
 ```
 
-四条会在别的模块被违反的约束：
+有四条约束容易在别的模块被违反。
 
-- 双产物并行时 `asyncio.gather` 的返回顺序 = 任务创建顺序，解包变量名必须同序。
-  曾解包反了，notes 与 polished 的内容互换写进对方文件，两边都「成功」。
-- 版本号 `max` 必须扫磁盘取，且与写盘同处一把锁。分开会让并发生成算出同一个 N，
-  两份产物落到同一个 `v{N}.md`。
-- 普通 `transcript.md` 刻意不写自证头，它会进模型 Prompt，加头等于改生成输入。
-  产物（notes / polished / process）才写，且编辑保存必须带回原头。
-- `_single_product = source_type in ("composite", "xlsx")` 不能动。 composite 只落 notes 槽：
-  它的 rawText 已是定稿输入，而 `build_polish_prompt` 对它返回的是另一份综述，
-  开放 polished 等于同一功能两个入口。
+- 双产物并行时，`asyncio.gather` 的返回顺序等于任务的创建顺序，解包变量名必须同序。此前有过一次解包反了，notes 和 polished 的内容互换写进了对方的文件，而两边都显示成功。
+- 版本号的 `max` 必须扫磁盘取得，并且和写盘放在同一把锁里。分开会让并发生成算出同一个 N，两份产物落到同一个 `v{N}.md`。
+- 普通的 `transcript.md` 刻意不写自证头。它会进模型 Prompt，加头等于改生成输入。产物（notes、polished、process）才写自证头，编辑保存时必须带回原来的头。
+- `_single_product = source_type in ("composite", "xlsx")` 不能动。composite 只落 notes 槽：它的 rawText 已经是定稿输入，而 `build_polish_prompt` 对它返回的是另一份综述，开放 polished 等于同一功能有两个入口。
 
 ### 文档库与图表管道
 
-> 正文已外移到 [docs/doc-library.md](docs/doc-library.md) 与 [docs/chart-pipeline.md](docs/chart-pipeline.md)
-> （2026-11-07）。前者：可嵌套文件夹 / 排列 ⊥ 排序 / 筛选区 / 全文搜索 / 索引健康 / 语义检索 /
-> 选择与批量操作 / 智能分类。后者：fig 与 chart 双协议 / 十种布局算子 / 校验链 / PIL 自绘渲染器。
+正文在 [docs/doc-library.md](docs/doc-library.md) 和 [docs/chart-pipeline.md](docs/chart-pipeline.md)。前者讲可嵌套文件夹、排列与排序、筛选、全文搜索、索引健康、语义检索、批量操作和智能分类；后者讲 `fig` 与 `chart` 双协议、十种布局算子、校验链和 PIL 自绘渲染器。
 
-三处会在别的模块被违反的约束：
+有三条约束容易在别的模块被违反。
 
-- 文件夹是纯逻辑分类，永不映射为磁盘目录。 每篇文档已有独立目录（含 `assets` 相对引用与
-  版本归档产物），把文件夹做成目录会同时破坏三样东西。⚠️ 前端不做路径解析，
-  `parse_path` / `path_key` 只活在 [folder_tree.py](backend/app/storage/folder_tree.py) 一处，
-  建夹一律走 `POST /api/folders/ensure-path`（全有或全无）。前端自己拆 `/` 会让建夹不再是
-  全有或全无，且会拆开历史里本名就含 `/` 的夹。
-- 全文搜索在客户端不可能实现。 `docs` 数组没有正文（白名单序列化器只存元数据），
-  FTS5 是唯一可行解，不是「先这么写以后优化」。
-- `get_markdown_block_format`（无条件注入）与 `get_chart_format`（勾选才注入）是成对的。
-  同篇里两者会同时出现，改一侧必须改另一侧，否则一边说「画图」一边说「别画」。
-  ⚠️ `fig` 与 `chart` 的失败语义刻意不同：chart 内非 SVG 原样保留（可能是协议外内容），
-  fig 是毫无歧义的协议标记，解析失败必须零残留替换为失败文本。
+- 文件夹是纯逻辑分类，永不映射为磁盘目录。每篇文档已经有独立目录，里面有 `assets` 相对引用和版本归档产物，把文件夹做成目录会同时破坏这三样东西。前端不做路径解析，`parse_path` 和 `path_key` 只住在 [folder_tree.py](backend/app/storage/folder_tree.py) 一处，建夹一律走 `POST /api/folders/ensure-path`，全有或全无。前端自己拆 `/` 会让建夹不再是全有或全无，还会拆开历史里本名就含 `/` 的夹。
+- 全文搜索在客户端不可能实现。`docs` 数组没有正文，白名单序列化器只存元数据，FTS5 是唯一可行解，不是「先这么写以后再优化」。
+- `get_markdown_block_format` 无条件注入，`get_chart_format` 勾选才注入，两者是成对的。同一篇里会同时出现，改一侧必须改另一侧，否则一边说「画图」一边说「别画」。`fig` 和 `chart` 的失败语义刻意不同：chart 里的非 SVG 内容原样保留，可能是协议外内容；fig 是明确的协议标记，解析失败必须零残留地替换成失败文本。
 
 ### 适配器注册
 
-`app/adapters/__init__.py` → `AdapterRegistry.register()`。新增管道只需实现 `accept()` + `adapt()` 并注册即生效。注册顺序决定路由优先级：Video（含 BilibiliSubtitle / YouTubeSubtitle 字幕优先提取）→ Arxiv → Document → Image → Webpage → Text（兜底）。共 6 个适配器。
+适配器注册在 `app/adapters/__init__.py` 的 `AdapterRegistry.register()`。新增管道只要实现 `accept()` 和 `adapt()` 并注册就会生效。注册顺序决定路由优先级：Video（Bilibili 和 YouTube 字幕优先提取）、Arxiv、Document、Image、Webpage、Text（兜底），共 6 个。
 
-- arXiv（2026-10-29）：`accept()` 同步纯正则、不发网络请求（`^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/`）；`adapt()` 抽 id → 构造 `https://arxiv.org/pdf/{id}` → `safe_get` → 临时文件 → 委托 `DocumentAdapter`（零复制引擎链）。⚠️ 必须注册在 Document 之前，`/pdf/2401.12345v1.pdf` 这种带扩展名的形态会被 DocumentAdapter 按扩展名抢走。
-- RSS / Atom（2026-10-29）走 WebpageAdapter 的内部分支，不新建适配器：新适配器的 `accept()` 与 Webpage 必然打架（同一 URL 两个都返 True，结果取决于注册顺序）；内部分支免费继承 SSRF 防护 / 逐跳重定向校验 / 编码处理。判据是 `Content-Type` 含 xml 或 前 2048 字节含 `<rss` / `<feed` / `<rdf:rdf` → 交给 `feedparser.parse()`，真判据是出不出 `entries`（出不来就回退普通网页提取）。N 条（上限 `RSS_MAX_ENTRIES = 20`）合并成一篇 Markdown（`# feed 标题` + 每条的 `## 条目标题` / 链接 / 摘要）。⚠️ 为此 `_download()` 的签名从 `-> str` 改成 `-> tuple[str, dict]`，原先响应头在闭包里就丢了；主路径与回退路径两处 return 都要改。
+arXiv 适配器在 2026-10-29 加入。`accept()` 是同步纯正则，不发网络请求，匹配 `^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/`。`adapt()` 抽出 id，构造 `https://arxiv.org/pdf/{id}`，走 `safe_get`，落到临时文件，再委托 `DocumentAdapter`，不复制引擎链。它必须注册在 Document 之前，否则 `/pdf/2401.12345v1.pdf` 这种带扩展名的形态会被 DocumentAdapter 按扩展名抢走。
+
+RSS 和 Atom 在 2026-10-29 加入，走 WebpageAdapter 的内部分支，不新建适配器。新建适配器的 `accept()` 会和 Webpage 打架：同一个 URL 两个都返回 True，结果取决于注册顺序。内部分支还能免费继承 SSRF 防护、逐跳重定向校验和编码处理。判据是 `Content-Type` 含 xml，或者前 2048 字节含 `<rss`、`<feed`、`<rdf:rdf`，交给 `feedparser.parse()`；真正的判据是能不能出 `entries`，出不来就回退普通网页提取。最多 `RSS_MAX_ENTRIES = 20` 条，合并成一篇 Markdown：`# feed 标题` 加每条的 `## 条目标题`、链接和摘要。为此 `_download()` 的签名从 `-> str` 改成 `-> tuple[str, dict]`，原先响应头在闭包里就丢了；主路径和回退路径两处 return 都要改。
 
 ### 其他注册表
 
-同类插件化模式还用在两处：
-- ProductRegistry（`app/generation/product_registry.py`）— 产物注册表，定义 notes/polished 及其依赖拓扑。新增产物类型只需加一个 `ProductDef` 即可，无需改分发逻辑或前端 UI。
-- ToolRegistry（`app/agent/tool_registry.py`）— Agent 工具注册中心，替代硬编码的 `_register_chat_tools()`。每个工具是独立 `ToolDef`，注册后自动被发现和调用。
+同一套插件化模式还用在这两处：
 
-FastAPI 依赖注入（`app/core/dependencies.py`）提供 `get_store` / `get_config` / `get_guard` / `get_config_lock` / `get_query_service` / `get_search_engine` / `get_job_queue` 依赖，消除路由函数中 `request.app.state.xxx` 样板代码。20 个路由模块中 19 个用 `Depends`（`references.py` 两者都没用，它只有进程内暂存，不碰 store/config，本来就不需要）；仍读 `request.app.state` 的 5 个：`generate.py`、`ingest.py`、`markdown_edit.py`（`update_index` 的 `getattr(..., None)` 兜底，那个 `None` 是有意的：检索坏了不该让编辑保存失败）、`search.py`（同样形态：`vector_store` / `vector_runtime` / `rerank_*` / `vector_worker` 这些可选子系统必须能缺席）、`plugins.py`（刻意的例外：`install_deps` 用 `request.app.state.job_queue` 而不是 `Depends`，依赖解析发生在函数体之前，最小测试 app 里没有 startup 就 500，会抢在 `ensure_trusted_request` 之前失败，打破「守卫先于存在性校验」那条保证；别的路由没有这个顺序要求，不要顺手统一）。⚠️ 计数以 `ls backend/app/routers/*.py` + `grep -l "Depends("` / `grep -c "app\.state"` 的输出为准（该 `ls` 把 `__init__.py` 也算进去，故文件数 = 模块数 + 1；2026-11-10 实测 21 文件 = 20 模块 + 1，`Depends(` 命中 19 个）。⚠️ grep 认不出注释：`chat.py` / `search.py` 里都有若干行是注释或 docstring 在讨论 `app.state`，按命中数读会多算。此前写的「15 个里 12 个已迁移、ingest 已迁移」「3 个残留」都是同一类错误（模式 #54：有几处同源是搜索题；写数字前先跑一遍计数）。
+- ProductRegistry（`app/generation/product_registry.py`）是产物注册表，定义 notes 和 polished 及其依赖拓扑。新增产物类型只要加一个 `ProductDef`，不用改分发逻辑或前端 UI。
+- ToolRegistry（`app/agent/tool_registry.py`）是 Agent 工具注册中心，替代硬编码的 `_register_chat_tools()`。每个工具是一个 `ToolDef`，注册后自动被发现和调用。
+
+FastAPI 依赖注入在 `app/core/dependencies.py`，提供 `get_store`、`get_config`、`get_guard`、`get_config_lock`、`get_query_service`、`get_search_engine`、`get_job_queue`，用来消除路由函数里 `request.app.state.xxx` 的样板代码。
+
+20 个路由模块里有 19 个用 `Depends`。`references.py` 两者都没用，它只有进程内暂存，不碰 store 和 config，本来就不需要。还在读 `request.app.state` 的有 5 个：
+
+- `generate.py` 和 `ingest.py`。
+- `markdown_edit.py`，`update_index` 用 `getattr(..., None)` 兜底。那个 `None` 是有意的：检索坏了不应该让编辑保存失败。
+- `search.py`，同样形态。`vector_store`、`vector_runtime`、`rerank_*`、`vector_worker` 这些可选子系统必须能缺席。
+- `plugins.py`，这是刻意的例外。`install_deps` 用 `request.app.state.job_queue` 而不是 `Depends`，因为依赖解析发生在函数体之前，最小测试 app 里没有 startup 就会 500，会抢在 `ensure_trusted_request` 之前失败，打破「守卫先于存在性校验」那条保证。别的路由没有这个顺序要求，不要顺手统一。
+
+计数以 `ls backend/app/routers/*.py`、`grep -l "Depends("` 和 `grep -c "app\.state"` 的输出为准。这个 `ls` 会把 `__init__.py` 算进去，所以文件数等于模块数加一；2026-11-10 实测 21 个文件，即 20 个模块加 `__init__.py`，`Depends(` 命中 19 个。grep 认不出注释，`chat.py` 和 `search.py` 里有若干行是注释或 docstring 在讨论 `app.state`，按命中数读会多算。此前写的「15 个里 12 个已迁移」「3 个残留」都是同一类错误，模式 #54 说的就是这件事：有几处同源是搜索题，写数字前先跑一遍计数。
 
 ### 只读命令行（`limo`）与 MCP 服务端
 
-> 正文见仓库根 [AGENTS.md](AGENTS.md)（250 行，读者是改这条链的人）。
-> 那里有：三层结构 / 七个命令与只读纪律 / `--json` 输出契约与退出码 / 改 CLI 的六条硬约束 /
-> `--all` 为什么两个 Source 写法不同 / MCP 五节（stdout 是协议通道 / `supportedVersions`
-> 只列核实过的版本 / `Store` 快照问题只在直开那一路 / 工具集的形状 / 两条已知效率边界）/
-> 门禁怎么跑。⚠️ 与库内 `~/.limo/AGENTS.md`（`limo doctor --write-agents` 生成）
-> 读者不同、内容不重叠，别把两者混。
+正文在仓库根 [AGENTS.md](AGENTS.md)，读者是改这条链的人。那里有三层结构、七个命令与只读纪律、`--json` 输出契约与退出码、改 CLI 的六条硬约束、`--all` 为什么两个 Source 写法不同、MCP 的五节（stdout 是协议通道、`supportedVersions` 只列核实过的版本、`Store` 快照问题只在直开那一路等）和门禁怎么跑。它和库内 `~/.limo/AGENTS.md` 不是一回事，后者由 `limo doctor --write-agents` 生成，读者是站在库前面的 agent，两者内容不重叠。
 
-留在本文件的只有一条，因为它在任何模块都可能被违反：
-
-- CLI 与 MCP 都不解析库格式（不读 `index.json`、不读 `search.db`、不拼磁盘路径）。
-  取数一律经 `QueryService`。少这条纪律，它们就是格式的第 N 个副本，而副本的漂移是
-  静默的，格式演进时漏改一处，它读错而不报错。同理，给它们加能力不等于加一个
-  实现：`Source` 契约的两个实现（`HttpSource` / `LocalSource`）已有两个消费者。
+留在本文件的只有一条，因为它在任何模块都可能被违反：CLI 和 MCP 都不解析库格式，不读 `index.json`，不读 `search.db`，不拼磁盘路径，取数一律经 `QueryService`。少这条纪律，它们就会变成格式的第 N 个副本，而副本的漂移是静默的。给它们加能力也不等于加一个实现：`Source` 契约的两个实现 `HttpSource` 和 `LocalSource` 已经有两个消费者。
 
 ### 引擎系统
 
-> 正文见 [docs/engines.md](docs/engines.md)（2026-11-07 外移）。那里有：ASR/OCR/Doc/
-> Embedding/Rerank 五类引擎各自的实现与取舍、`engine_bindings` 子场景拆分、插件三族基类
-> 与注册分派。加引擎、改绑定、动插件契约先读它。
+正文在 [docs/engines.md](docs/engines.md)，讲 ASR、OCR、Doc、Embedding、Rerank 五类引擎的实现与取舍、`engine_bindings` 的子场景拆分、插件三族基类与注册分派。加引擎、改绑定、动插件契约前先读它。
 
-留在本文件里的只有一条，因为它在任何模块都可能被违反：
-
-- 加一个插件族 = 同时改 `ENGINE_CATEGORIES` 与 `plugin_loader.py` 的 `_RESIDENT_ADAPTERS`。
-  只改前者时插件会被以 doc 契约静默注册成功，形状合法、零报错，而每次调用都在要求
-  一个它永远收不到的文件路径。
+留在本文件里的只有一条：加一个插件族，必须同时改 `ENGINE_CATEGORIES` 和 `plugin_loader.py` 的 `_RESIDENT_ADAPTERS`。只改前者时，插件会以 doc 契约静默注册成功，形状合法，零报错，但每次调用都在要求一个它永远收不到的文件路径。
 
 ### 模型管理
 
-Provider → EnabledModel（能力标签）→ SceneModels（`generate` / `chat` / `image_process`）。`resolve_model()`（`app/core/model_resolver.py`）是唯一模型解析入口，generate/chat/process 统一调用。⚠️ 已启用模型的能力位在启动时按预设只补不删（`_sync_enabled_model_caps`，`image` 除外，它是设置页唯一可手动取消的能力位）；否则预设后来给 DeepSeek 加的 `reasoning`/`document` 永远到不了老用户的 `enabled_models` 快照，前后端会一起说「不支持」而零报错。多模态能力通过 `_PROVIDER_IMAGE_RULES` 按厂商 include/exclude 规则自动检测。内置厂商 OpenCode Go（2026-08-17）：OpenAI 兼容网关（`https://opencode.ai/zen/go/v1`，chat/completions，`OPENCODE_API_KEY`，Go 订阅/ Zen 按量共用 key），`PROVIDER_DEFAULTS` 注册 + `llm_models.opencode` 预置 chat-completions 系模型（GPT/Grok 走 Responses API 不互通不预置），Qwen/GLM 高版本标 image 供图片处理/OCR。⚠️ 两条已订正的历史结论（2026-10-02）：① base_url 原写 `opencode.ai/go/v1` → 实测 404，正确端点为 `zen/go/v1`；② 「该网关不实现 `GET /v1/models`」已证伪，实测返回 200 且免 key（标准 OpenAI 列表格式，不含 `context_length`），故模型刷新对它是可用的，不需要 404 兜底那条路（该分支保留给真正不实现它的自建网关）。`test_connection` 对 404/405 仍用最小 chat 请求兜底验证。
+模型有三层：Provider、EnabledModel（带能力标签）、SceneModels（`generate`、`chat`、`image_process`）。`resolve_model()` 在 `app/core/model_resolver.py`，是唯一的模型解析入口，generate、chat、process 统一调用。
 
-`provider.base_url` 归一化统一走 `app/core/url_utils.py::api_root()`（2026-10-02），判据是「路径是否已含版本段」而非「是否以 `/v1` 结尾」，因为后者对两家不成立：Google 兼容层 `.../v1beta/openai`（必须是这个形态，缺 `/openai` 会打到不存在的原生路径 → 整条 LLM 链路 404）与智谱 `.../api/paas/v4`。⚠️ 该判据此前在 `routers/model.py`（两处）+ `routers/config.py`（一处）各有副本，已收敛为唯一入口 + AST 源码守卫（见关键模式 #54）。⚠️ 新增内置 provider 时不要再写 `endswith("/v1")` 拼接。
-### 前端布局与关键模式
+已启用模型的能力位在启动时按预设只补不删，函数是 `_sync_enabled_model_caps`，`image` 除外，它是设置页唯一可以手动取消的能力位。不补的话，预设后来给 DeepSeek 加的 `reasoning`、`document` 永远到不了老用户的 `enabled_models` 快照，前后端会一起说「不支持」，而零报错。多模态能力通过 `_PROVIDER_IMAGE_RULES` 按厂商的 include 和 exclude 规则自动检测。
 
-> 正文见 [docs/frontend-patterns.md](docs/frontend-patterns.md)（437 行）。§0-§8 是状态管理与
-> 任务生命周期，§9 是布局（活动栏 / 三栏插槽 / 文档标签栏 / AI 浮窗），§10 是主题轴、
-> 语义标记 `limo-block` 与十二种内容块。改前端先读它。
+内置厂商 OpenCode Go 在 2026-08-17 加入。它是 OpenAI 兼容网关，地址是 `https://opencode.ai/zen/go/v1`，走 chat/completions，用 `OPENCODE_API_KEY`，Go 订阅和 Zen 按量共用同一个 key。注册在 `PROVIDER_DEFAULTS`，`llm_models.opencode` 预置 chat-completions 系模型；GPT 和 Grok 走 Responses API，不互通，所以不预置；Qwen 和 GLM 的高版本标了 image，供图片处理和 OCR 使用。
 
-五条会在别的模块被违反的约束：
+2026-10-02 订正过两条历史结论。第一，base_url 原写 `opencode.ai/go/v1`，实测 404，正确端点是 `zen/go/v1`。第二，「该网关不实现 `GET /v1/models`」已被证伪，实测返回 200 且免 key，是标准 OpenAI 列表格式，不含 `context_length`，所以模型刷新对它可用，不需要 404 兜底；那条分支保留给真正不实现它的自建网关。`test_connection` 对 404 和 405 仍用最小 chat 请求兜底验证。
 
-- 折叠阅读的档位优先于骨架轴（`topic` 自带 `data-skeleton="card"`，不看用户选的 paper/card），
-  且未展开时不把 Markdown 交给渲染器，缩过的 Markdown 会散表格、废围栏、让单行图片凭空成图。
-  展开的那一节走 `MarkerContent`。入口判据只有「有 H2」（不按字数，那是提示词侧的判据），
-  档位持久化但没有 H2 / 流式 / 编辑态一律回落 `full`。卡不能是空的：`hasBody` 由
-  `hasRealContent` 判（标题行 / 标记行 / 注释 / 分隔线不算内容），引言里的第一个标题抽成卡片
-  标题，有内容却既抽不出句子也认不出类型时兜底「展开查看」。`FoldSection.body` 不含标题行
-，标题行展开时一直都在，再画一条就是同一张卡两条标题。
-- 左侧面板互斥靠 `uiSlice.activeLeftPanel` 这个选择器字段，不是「打开甲时遍历同侧把乙收起」
-，后者可被任何直接改单个 slot 的调用点绕过，而这样的调用点有四处在 CLAUDE.md 视野之外。
-  统一入口 `openPanel` / `closePanel` / `togglePanel`。
-- 语义标记的接入点只有两处（PreviewArea 的 paper 分支 + `CardSections` 每张卡的 body），
-  绝不放进 `MarkdownPreview` 内部，那会静默扩散到 Excel 数据摘要与原始转录。
-- 六轴的 CSS 数据只有一份（[styles/theme-layer.css](frontend/src/styles/theme-layer.css)），
-  前端 `@import` 与后端导出读同一份。JS 侧只存 key 与 label，一个色值都不存。
-- `limo-block` 协议前后端各一份实现（`core/artifact_blocks.py` ↔ `lib/markdown-markers.ts`），
-  靠共享 fixture `limo-blocks.json` 钉住。新增 type 时必须同步补它的 `decor=off` 归零规则，
-  漏了不报错，只是那一种块永远带着装饰。
+`provider.base_url` 的归一化统一走 `app/core/url_utils.py::api_root()`，判据是路径里是否已经包含版本段，不是是否以 `/v1` 结尾。后一条对两家不成立：Google 兼容层是 `.../v1beta/openai`，必须是这个形态，缺了 `/openai` 会打到不存在的原生路径，整条 LLM 链路 404；智谱是 `.../api/paas/v4`。这个判据此前在 `routers/model.py` 两处和 `routers/config.py` 一处各有副本，现在已经收敛为唯一入口，并有 AST 源码守卫，见模式 #54。新增内置 provider 时不要再写 `endswith("/v1")` 拼接。
+
+### 前端布局
+
+正文在 [docs/frontend-patterns.md](docs/frontend-patterns.md)。§0 到 §8 是状态管理与任务生命周期，§9 是布局，包括活动栏、三栏插槽、文档标签栏和 AI 浮窗，§10 是主题轴、语义标记 `limo-block` 与十二种内容块。改前端前先读它。
+
+有五条约束容易在别的模块被违反。
+
+- 折叠阅读的档位优先于骨架轴。`topic` 自带 `data-skeleton="card"`，不看用户选的 paper 或 card。未展开时不把 Markdown 交给渲染器，缩过的 Markdown 会散表格、废围栏，还会让单行图片凭空成图；展开的那一节走 `MarkerContent`。入口判据只有「有 H2」，不按字数，字数是提示词侧的判据。档位会持久化，但没有 H2、处于流式、或处于编辑态时一律回落到 `full`。卡片不能是空的：`hasBody` 由 `hasRealContent` 判断，标题行、标记行、注释和分隔线不算内容；引言里的第一个标题抽成卡片标题；有内容却既抽不出句子也认不出类型时，兜底显示「展开查看」。`FoldSection.body` 不含标题行，标题行展开时一直都在，再画一条就是同一张卡有两条标题。
+- 左侧面板互斥靠 `uiSlice.activeLeftPanel` 这个选择器字段，不是「打开甲时遍历同侧把乙收起」。后者会被任何直接改单个 slot 的调用点绕过，而这样的调用点有四处在 CLAUDE.md 视野之外。统一入口是 `openPanel`、`closePanel`、`togglePanel`。
+- 语义标记的接入点只有两处：PreviewArea 的 paper 分支和 `CardSections` 每张卡的 body。绝不放进 `MarkdownPreview` 内部，那会静默扩散到 Excel 数据摘要和原始转录。
+- 六轴的 CSS 数据只有一份，住在 [styles/theme-layer.css](frontend/src/styles/theme-layer.css)，前端 `@import` 和后端导出读同一份。JS 侧只存 key 和 label，一个色值都不存。
+- `limo-block` 协议前后端各一份实现：`core/artifact_blocks.py` 和 `lib/markdown-markers.ts`，靠共享 fixture `limo-blocks.json` 钉住。新增 type 时必须同步补它的 `decor=off` 归零规则，漏了不报错，只是那一种块永远带着装饰。
 
 ### Tauri 桌面壳
 
-> 正文见 [docs/desktop-shell.md](docs/desktop-shell.md)（2026-11-07 外移）。那里有启动链路、
-> 就绪探测、启动失败可见化（三个事件 / `StartupFailure` 形状 / 日志回退链）、进程管理、
-> 宿主加速键放行、CORS 白名单。
+正文在 [docs/desktop-shell.md](docs/desktop-shell.md)，讲启动链路、就绪探测、启动失败的可见化（三个事件、`StartupFailure` 的形状、日志回退链）、进程管理、宿主加速键放行和 CORS 白名单。
 
-留在本文件的是三条，因为它们在别的模块也会被违反：
+留在本文件的是三条，因为它们在别的模块也会被违反。
 
-- 前端不自轮询 `/health`：以 Rust 的 `backend-ready` 事件为主要唤醒源，静默期 2.5s +
-  单次探测 + 50s 硬兜底。两条路并存时，WebView 里失败请求的报错 JS 抑制不掉（模式 #49）。
-- 启动失败一律停在失败屏，放行由用户点「仍然继续」。判据是「有没有诊断」，不是 `alive`。
-- CORS 只回显白名单 origin，生产 WebView2 的实际 origin 是 `http://tauri.localhost`，
-  白名单必须含它。
+- 前端不自轮询 `/health`。主要唤醒源是 Rust 的 `backend-ready` 事件，静默期 2.5 秒加单次探测，再加 50 秒硬兜底。两条路并存时，WebView 里失败请求的报错 JS 抑制不掉，见模式 #49。
+- 启动失败一律停在失败屏，放行由用户点「仍然继续」。判据是有没有诊断，不是 `alive`。
+- CORS 只回显白名单 origin。生产环境 WebView2 的实际 origin 是 `http://tauri.localhost`，白名单必须包含它。
 
 ## 关键设计决策
 
-### 公共常量与判据的「家」（写新代码前先查，别复制）
+### 公共常量与判据的住处
 
-纪律：默认抽公共，复制要能说出理由。
+默认抽公共，复制要能说出理由。
 
-⚠️ 写新代码前，先打开 [docs/constants-home.md](docs/constants-home.md) 查一遍。 那张表把
-60 余处「同一份东西真正住在哪」逐条列出（模型能力位 / 资产路径正则 / provider 归一 / 检索
-融合编排 / 向量索引算子 / 插件三族契约 / 主题六轴……）。表里有的，一律 import，不复制。
+写新代码前，先打开 [docs/constants-home.md](docs/constants-home.md) 查一遍。那张表把 60 多处「同一份东西真正住在哪」逐条列出，包括模型能力位、资产路径正则、provider 归一、检索融合编排、向量索引算子、插件三族契约和主题六轴。表里有的，一律 import，不要复制。
 
-⚠️ 两条贯穿全仓的特例：「后端注册了什么，前端就列什么」的集合一律经 capabilities 下发
-（前端硬编码一份 = 后端加了引擎而前端静默不显示）；纯前端内部的共享常量放 `lib/`，
-不要经 capabilities（那是把一个实现细节变成对外 API）。
+有两条贯穿全仓的特例。第一，「后端注册了什么，前端就列什么」的集合一律经 capabilities 下发；前端硬编码一份，后端加了引擎前端就会静默不显示。第二，纯前端内部的共享常量放 `lib/`，不要经 capabilities，那会把一个实现细节变成对外 API。
 
-### 日志等级与用法
+### 日志等级
 
-后端日志按等级过滤和排序，等级用错等于没有等级。2026-11-07 实测分布：`log.warning` 110 处、
-`log.info` 73 处、`log.debug` 4 处、`log.error` 1 处。warning 比 info 还多，说明它已经
-退化成了「不是致命错误的统统算 warning」，读日志时没法按等级把真该看的挑出来。
+后端日志按等级过滤和排序，等级用错等于没有等级。2026-11-07 实测的分布是 `log.warning` 110 处、`log.info` 73 处、`log.debug` 4 处、`log.error` 1 处。warning 比 info 还多，说明它已经退化成「不是致命错误就统统算 warning」，读日志时没法按等级挑出真该看的内容。
 
 | 等级 | 什么时候用 |
 |---|---|
@@ -651,64 +605,50 @@ Provider → EnabledModel（能力标签）→ SceneModels（`generate` / `chat`
 | `info` | 正常流程的节点、状态切换、用户可见的行为变化 |
 | `debug` | 排查细节、变量值、状态快照。高频循环一律走这里，不要每条都打 info |
 
-三条配套约定：状态词统一用「开始 / 完成 / 跳过 / 失败」，不要 `status=success` 这类混写；
-异常日志必须带异常信息（`str(e)` 或 traceback，只写「失败」等于没记）；高频循环只打聚合
-（成功 N 条 / 失败 M 条），明细留 debug。
+还有三条配套约定。状态词统一用「开始、完成、跳过、失败」，不要混写 `status=success`。异常日志必须带异常信息，写成 `str(e)` 或 traceback，只写「失败」等于没记。高频循环只打聚合，比如成功 N 条、失败 M 条，明细留到 debug。
 
 ### 数据流与持久化
 
-> 正文已并入 [docs/architecture.md](docs/architecture.md) 末尾的「数据流与持久化」一节
-> （2026-11-07）。那里有：索引重建的无损化与 sidecar 真相源、文档 id 唯一不变量、回收站的
-> 四条约束、配置与凭据的唯一入口、读路径收口。
+正文已经并入 [docs/architecture.md](docs/architecture.md) 末尾的「数据流与持久化」一节，那里有索引重建的无损化与 sidecar 真相源、文档 id 的唯一不变量、回收站的四条约束、配置与凭据的唯一入口、读路径收口。
 
-三条会在别的模块被违反的约束：
+有三条约束容易在别的模块被违反。
 
-- `index.json` 是缓存，不是真相。 分类真相住 `{doc_dir}/meta.json` 与 `{root}/folders.json`；
-  重建时的恢复主键是 `dir_name` 而不是文档 id（id 由正文重推、必然变）。
+- `index.json` 是缓存，不是真相。分类真相住在 `{doc_dir}/meta.json` 和 `{root}/folders.json`。重建时的恢复主键是 `dir_name`，不是文档 id，因为 id 由正文重推，必然变化。
 - 回收站恢复绝不能走 `_rebuild_index`，必须按 `trash-meta.json` 原样写回 index。
-- 凭据唯一入口是 `save_config()`，且它的 `elif disk.get(SECRETS_REF_KEY)` 分支要求入参是
-  回填过的内存配置；拿磁盘 YAML 直调会让密钥库被无声删除。
+- 凭据的唯一入口是 `save_config()`。它的 `elif disk.get(SECRETS_REF_KEY)` 分支要求入参是回填过的内存配置；拿磁盘 YAML 直接调用会让密钥库被无声删除。
 
 ### 导入与去重
-- 唯一导入入口：GenPanel 是唯一导入入口，DocLibrary 只负责搜索/筛选/列表
-- 两层去重：URL 去重（`find_by_url`）在请求到达时拦截；内容去重（SHA256 contentHash）在提取正文后拦截。Store 级拒绝写入
-- 导入区纯粹化：ImportSection 不受 currentDoc 影响，按钮永远是「导入」
+
+- 唯一导入入口是 GenPanel。DocLibrary 只负责搜索、筛选和列表。
+- 去重有两层。URL 去重在请求到达时用 `find_by_url` 拦截；内容去重在提取正文后用 SHA256 contentHash 拦截。两层都由 Store 拒绝写入。
+- 导入区保持纯粹。ImportSection 不受 currentDoc 影响，按钮永远是「导入」。
 
 ### 导入、转录与批量导入
 
-> 正文见 [docs/pipelines.md](docs/pipelines.md) 的「导入与转录分开」「批量导入」两节
-> （2026-11-07 外移）。那里有：两档默认值（媒体只收纳 / 文档一键）、`transcribeState` 的
-> 九处落点、`probe` 钩子、SSE 与非流式共用的 `_run_adapter` / `_index_if_persisted`、
-> 批量导入的串行队列与取消三出口。
+正文在 [docs/pipelines.md](docs/pipelines.md) 的「导入与转录分开」「批量导入」两节，那里有两档默认值、`transcribeState` 的九处落点、`probe` 钩子、SSE 与非流式共用的 `_run_adapter` 和 `_index_if_persisted`、批量导入的串行队列与取消三出口。
 
-三条会在别的模块被违反的约束：
+有三条约束容易在别的模块被违反。
 
-- `ready` / `transcribeState` / `_pending_ids` 三个同名但正交，绝不能合并。 合并之后
-  要么 pending 文档被幽灵清理扫掉，要么占位条目漏进列表。
-- `status` 不能改成 `"stored"`：索引闸门判据是 `status == "done"`，改了会让这篇不进全文
-  索引，而两条路径都报成功。
-- 分叉点必须在 `adapt()` 之前且只有一份实现（`_run_adapter`）。两个调用点逐字同构，
-  只改一处 = 用户走另一条路行为完全不同，而两条路都不报错。
-
+- `ready`、`transcribeState`、`_pending_ids` 三个名字相近但互相正交，绝不能合并。合并之后，要么 pending 文档被幽灵清理扫掉，要么占位条目漏进列表。
+- `status` 不能改成 `"stored"`。索引闸门的判据是 `status == "done"`，改了会让这篇文档不进全文索引，而两条路径都报成功。
+- 分叉点必须在 `adapt()` 之前，并且只有一份实现，就是 `_run_adapter`。两个调用点逐字同构；只改一处，用户走另一条路时行为完全不同，而两条路都不报错。
 
 ### 生成与处理
 
-> 正文见 [docs/pipelines.md](docs/pipelines.md) 的「生成与处理」一节（2026-11-07 外移）。
-> 那里有双产物并行、思考链、图片双轨、目标语言、LLM 续写、参考文件（暂存 / 超窗压缩 /
-> 名字清洗 / 注入防御）、风格隔离、Agent SSE 事件流。
+正文在 [docs/pipelines.md](docs/pipelines.md) 的「生成与处理」一节，那里有双产物并行、思考链、图片双轨、目标语言、LLM 续写、参考文件的暂存与超窗压缩、名字清洗、注入防御、风格隔离和 Agent SSE 事件流。
 
-四条会在别的模块被违反的约束：
+有四条约束容易在别的模块被违反。
 
-- `asyncio.gather` 的返回顺序 = 任务创建顺序，解包变量名必须同序。曾解包反了，
-  notes 与 polished 的内容互换写进对方文件，两边都「成功」。
-- 版本号 `max` 必须扫磁盘取，且与写盘同处一把锁。 分开会让并发生成算出同一个 N。
-- 参考文件只在 notes 侧注入，polished 不注入（压缩是白花钱）。
-- 思考模式下 temperature / presence_penalty / frequency_penalty 不生效，不报错，静默失效。
+- `asyncio.gather` 的返回顺序等于任务的创建顺序，解包变量名必须同序。此前有一次解包反了，notes 和 polished 的内容互换写进了对方的文件，两边都显示成功。
+- 版本号的 `max` 必须扫磁盘取得，并且和写盘放在同一把锁里。分开会让并发生成算出同一个 N。
+- 参考文件只在 notes 侧注入，polished 不注入，因为压缩是白花钱。
+- 思考模式下 temperature、presence_penalty、frequency_penalty 不生效，不报错，属于静默失效。
 
 ### 并发与安全
-- 并发控制：`ExecutionGuard` 双层信号量 — `cloud_semaphore(5)` 给生成/处理/云端引擎，`local_semaphore(2)` 给本地 CPU 引擎（文档解析等）。本地慢操作不抢占云端快操作的槽位。
-- 并发安全：Store `threading.Lock` 防 RMW 竞态；engine `copy.copy()` 防 api_key 串用
-- 安全加固：path traversal 防护、上传 2GB 预检、SSRF 防护（`url_security` 共享校验，5 个下载入口全部加固）
+
+- 并发控制靠 `ExecutionGuard` 的双层信号量。`cloud_semaphore(5)` 给生成、处理和云端引擎；`local_semaphore(2)` 给本地 CPU 引擎，比如文档解析。本地慢操作不会抢占云端快操作的槽位。
+- 并发安全有两处。Store 用 `threading.Lock` 防 RMW 竞态；engine 用 `copy.copy()` 防 api_key 串用。
+- 安全加固包括 path traversal 防护、上传 2GB 预检和 SSRF 防护。SSRF 由 `url_security` 共享校验，5 个下载入口全部加固。
 
 ## 关键模式（74 条）
 
