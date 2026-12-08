@@ -215,125 +215,92 @@ python scripts/sync-version.py
 `LiMo_{v}_x64_en-US.msi.sig` 与 `dist-release/latest.json`
 （`python scripts/release.py --print-upload` 直接打印含这五样文件的完整命令）。
 
-## 提交纪律（2026-11-07）
+## 提交纪律
 
-一次开发会话通常同时产出几个不相干的小改动。这节的唯一目的：三个月后能回答
-「这个行为是哪次提交引入的」，被中断时能从 `git log` 接着做，而不是从工作区猜。
+一次开发会话通常同时产出几个不相干的小改动。这一节的目的只有一个：三个月后能回答「这个行为是哪次提交引入的」，被中断时能从 `git log` 接着做，而不是从工作区猜。
 
-⚠️ 2026-11-07 起 commit message 的分量变了：不再逐次手写 CHANGELOG，提交信息成了
-日常变更的唯一记录。写「修了什么」不够，要写清为什么改、改成了什么、影响面多大。
-下面是这个分工的完整形态。
+从 2026-11-07 起，CHANGELOG 只在发版时统一生成，日常变更不再逐次手写。提交信息因此成了唯一记录，需要写清为什么改、改成了什么、影响面多大。
 
 ### 提交信息写什么
 
-格式：`type(scope): 一句话说清改了什么`。type 取 `feat` / `fix` / `refactor` / `docs` /
-`perf` / `test` / `chore` 之一，`scripts/changelog-build.py` 按它分组，乱写会归进「未分类」。
+格式是 `type(scope): 一句话说清改了什么`。type 取 `feat`、`fix`、`refactor`、`docs`、`perf`、`test`、`chore` 之一，`scripts/changelog-build.py` 按它分组，乱写会归进「未分类」。
 
-正文按需写三段，缺哪段取决于这个提交会不会被人回头追问：
+正文按需写三段，缺哪段取决于这个提交会不会被人回头追问。
 
 | 段 | 写什么 | 什么时候必须写 |
 |---|---|---|
-| 为什么 | 原来的行为是什么、为什么不对。带上具体表现（「界面上没有任何报错」「切回来还是旧内容」），不要写「不够健壮」这类判断 | 除纯文案与版本号外，一律写 |
-| 改成了什么 | 动了几处、每处做什么。多处同源时点名它们必须一起改的理由 | 改动跨 2 个文件以上时 |
-| 影响面 | 正常路径是否逐字不变、哪些旧数据/旧调用方受影响 | 改了已有行为的默认值时必写 |
+| 为什么 | 原来的行为是什么，为什么不对。写具体表现，比如「界面上没有任何报错」「切回来还是旧内容」，不要写「不够健壮」这类判断 | 除纯文案与版本号外，一律写 |
+| 改成了什么 | 动了几处，每处做什么。多处同源时点名它们必须一起改的理由 | 改动跨 2 个文件以上时 |
+| 影响面 | 正常路径是否逐字不变，哪些旧数据或旧调用方受影响 | 改了已有行为的默认值时必写 |
 
-⚠️ `fix` 提交必须注明引入问题的提交短哈希（`introduced in a1b2c3d`）。没有它，
-下一个看到这行代码的人只能猜「这里为什么这么写」，而 `git log -L` 翻出来的是一整段
-无关的历史。找不到引入提交就写「引入时间不明」，明说不知道，比留空好。
+`fix` 提交必须注明引入问题的提交短哈希，写成 `introduced in a1b2c3d`。没有这一句，下一个看到代码的人只能猜「这里为什么这么写」，而 `git log -L` 翻出来的是一整段无关历史。找不到引入提交就写「引入时间不明」，明说不知道比留空好。
 
-### 两条回溯线索：引入提交与模式编号（2026-11-19）
+### 两条回溯线索
 
-提交信息要留的两样东西，目的都只有一个：让三个月后的查找少绕几步。
+提交信息要留两样东西，目的都是让三个月后的查找少绕几步。
 
-一、`introduced in <hash>` 让查找方向能反过来。
-
-平时的查找是「从问题到原因」：发现 bug，往回找它哪来的。写了这一句之后可以
-从原因到后果：
+第一样是 `introduced in <hash>`。平时的查找是从问题到原因，发现 bug 再往回找它从哪来。有了这一句，也可以从原因到后果：
 
 ```bash
 git log --grep="introduced in 06d52c0"
 # → ffb38a4 fix(import): 音频文档缺少转录入口与生成选项
 ```
 
-一个设计决定往往不止引发一个 bug。存储重构（`9f0755a`）那种改动，如果每次后续
-修复都注明来源，回头看就知道它真实付出了多少代价。不注明的话，这笔账永远算不出来。
+一个设计决定往往不止引发一个 bug。存储重构（`9f0755a`）那种改动，如果每次后续修复都注明来源，回头看就知道它真实付出了多少代价。不注明的话，这笔账永远算不出来。
 
-二、提交信息末尾标模式编号（`fix(chat): …（模式 #51）`）。
-
-`docs/patterns.md` 与 git 历史现在是断的：条目里有日期，没写哪次提交修的；
-提交信息里也没提它对应哪条规则。标上编号之后两边连起来，两个方向都能查：
+第二样是提交信息末尾的模式编号，比如 `fix(chat): …（模式 #51）`。`docs/patterns.md` 与 git 历史现在是断开的：条目里有日期，没写哪次提交修的；提交信息里也没提它对应哪条规则。标上编号之后，两个方向都能查：
 
 ```bash
 git log --grep="模式 #51"      # 这条规则的全部实现与修复
 git show <hash>                 # 这个陌生提交碰的是哪条规则
 ```
 
-⚠️ 两条都从下一次提交开始写，不回头补旧提交。
+两条都从下一次提交开始写，不回头补旧提交。改历史（`rebase -i`、`filter-branch`、批量 `--amend`）会换掉所有提交的哈希，而仓库里有二十多处哈希引用，包括 CLAUDE.md 的版本号沿革、`_experiments/` 的实验记录、`docs/changelog/`、提交信息里的 `introduced in` 和 git tag。换了之后这些引用照样显示，点进去是空的，又是不报错但失效的形态。
 
-改历史（`rebase -i` / `filter-branch` / 批量 `--amend`）会换掉所有提交的哈希，
-而仓库里有二十多处哈希引用（`CLAUDE.md` 的版本号沿革、`_experiments/` 的实验记录、
-`docs/changelog/`、提交信息里的 `introduced in`、git tag）。换了之后它们照样显示，
-点进去是空的，又是那个「不报错，只是失效」的形态。
+2026-11-19 实测，以 `fix` 开头的提交有 132 个，注明 `introduced in` 的只有 7 个。反查基本不通，查历史只能靠日期窗口与 pickaxe（`git log -S`）。补标签是为了往后能通，不是为了补齐过去。
 
-现状（2026-11-19 实测）：以 `fix` 开头的提交 132 个，注明 `introduced in` 的
-只有 7 个。所以反查这条路现在基本不通，查历史只能靠日期窗口与 pickaxe
-（`git log -S`）。补标签是为了往后能通，不是为了把过去补齐。
+破坏性变更写在 `type!:` 里，比如 `feat!: 移除 xx 参数`，脚本会给它加显眼标记。真正要做的还是在正文写清从什么变成什么。
 
-⚠️ 破坏性变更写在 `type!:` 里（`feat!: 移除 xx 参数`），脚本会标 ⚠️。这只影响
-提示的显眼程度，真正要做的还是在正文写清「从什么变成什么」。
+### 拆分判据
 
-### 拆分判据：提交信息里有没有「顺带」
+写完提交信息，如果主要描述需要写「顺带」「另外」「同时」，就该拆。反过来，拆到只剩一行文案改动时就并进相邻提交，不为凑数量单独提交。
 
-写完提交信息，如果主要描述需要写「顺带」「另外」「同时」，就该拆。反过来，拆到只剩
-一行文案改动时就并进相邻提交，不为凑数量单独提交。
+拆提交有一条硬前提：每个提交都能独立编译。它决定拆分顺序。比如 `useDocQuery` 的参数是必填时，「加筛选」那个提交必须排在「批量队列」之前，反过来的中间态 `tsc` 过不了。一个文件同时承载两个主题时，允许先提交一个、把另一个临时摘掉，但摘掉的部分必须在本轮内恢复。2026-11-07 拆 `DocLibrary.tsx` 就是这么做的。
 
-拆提交有一条硬前提：每个提交都能独立编译。它决定拆分顺序，`useDocQuery` 的参数
-是必填时，「加筛选」那个提交必须排在「批量队列」之前，反过来的中间态 `tsc` 过不了。
-一个文件同时承载两个主题时允许先提交一个、把另一个临时摘掉，但摘掉的部分必须在本轮
-内恢复（2026-11-07 拆 `DocLibrary.tsx` 就是这么做的）。
+### 文档与代码同批
 
-### 文档与代码同批，不单独攒
+README 写的是同一次行为变化。代码先提交、README 后补，留下的是「代码已改、文档还写着旧行为」的中间态。本文件「README 与代码的一致性」段里那两条历史滞后就是这么来的。
 
-README 写的是同一次行为变化。代码先提交、README 后补，留下的是「代码已改、文档还写着
-旧行为」的中间态，本文件「README 与代码的一致性」段里那两条历史滞后就是这么来的。
-
-⚠️ CHANGELOG 不在此列（2026-11-07 起）：它是发版时统一生成的，改代码时不必动它。
-但提交信息要承担它原本承担的信息量，这正是上一节存在的原因。
+CHANGELOG 不在此列。从 2026-11-07 起它在发版时统一生成，改代码时不必动它。但提交信息要承担它原本承担的信息量，这正是前面几段存在的原因。
 
 只有纯文档改动才单独做一次 `docs` 提交。
 
 ### 改动不过夜
 
-做完一个主题就跑该域门禁并提交；跨主题的改动没做完就停下来商量，不在工作区攒两三天
-的混合改动。这条对 agent 尤其重要：新会话的第一件事是读 `git status` 再判断每处改动
-属于哪个主题，工作区越混，判断越不可靠。
+做完一个主题就跑该域门禁并提交。跨主题的改动没做完就停下来商量，不在工作区攒两三天的混合改动。这条对 agent 尤其重要：新会话的第一件事是读 `git status`，再判断每处改动属于哪个主题。工作区越混，判断越不可靠。
 
-### 自动检查：`.githooks/pre-commit` → `scripts/commit-gate`
+### 自动检查
 
-每台机器装一次（钩子本体随仓库分发，`core.hooksPath` 是本地配置，不随 clone 生效）：
+每台机器装一次钩子。钩子本体随仓库分发，`core.hooksPath` 是本地配置，不随 clone 生效：
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-它按已暂存的文件决定跑什么，只做「让这个提交站得住」的最低成本检查：
+它按已暂存的文件决定跑什么，只做「让这个提交站得住」的最低成本检查。
 
 | 暂存了 | 自动跑 | 耗时 |
 |---|---|---|
 | `frontend/**` | `scripts/check-all quick`（tsc -b + oxlint） | 约 7s |
 | `backend/**/*.py` | `compileall` 语法检查（只编译暂存的那几个） | 毫秒级 |
 | 任何 `*.md` | `scripts/check-all docs`（「第 N 节」交叉引用） | 约 0.2s |
+| 任何 `*.md`、`*.py`、`*.ts`、`*.tsx` | `scripts/check-all prose`（新增正文的标记密度） | 约 0.1s |
 
-另外打印两条提示（不拦截）：代码改动跨了前端 / 后端（确认是不是同一主题）、
-提交正文是空的（读 `COMMIT_EDITMSG`，拿不到就跳过）。
+另外打印两条提示，不拦截提交：代码改动跨了前端和后端时，提醒确认是不是同一主题；提交正文为空时提醒补写。读的是 `COMMIT_EDITMSG`，拿不到就跳过。
 
-⚠️ 它不跑 vitest / pytest / check-cli。那三层是完整域门禁，一次几十秒，逐提交跑
-会把提交本身变成负担；而它们能抓到的行为回归与静默失效，本来也不该等到「提交这一下」
-才被发现。完整门禁的时机是：一个主题做完、打包前、改到 CLI / MCP 这类有契约测试的
-地方。跳过：`git commit --no-verify` 或 `LIMO_SKIP_COMMIT_GATE=1 git commit ...`。
+钩子不跑 vitest、pytest、check-cli。那三层是完整域门禁，一次几十秒，逐提交跑会把提交本身变成负担；它们能抓到的行为回归与静默失效，也不该等到提交这一下才发现。完整门禁的时机是：一个主题做完、打包前、改到 CLI 或 MCP 这类有契约测试的地方。跳过用 `git commit --no-verify` 或 `LIMO_SKIP_COMMIT_GATE=1 git commit ...`。
 
-⚠️ 两条纪律钩子管不了：一个提交是不是只有一个主题、改动有没有过夜。它们属于判断，
-不属于检查。
+有两条纪律钩子管不了：一个提交是不是只有一个主题，改动有没有过夜。它们属于判断，不属于检查。
 
 ## 注释与文档的写法（2026-12-08）
 
@@ -347,78 +314,73 @@ git config core.hooksPath .githooks
 
 ## 常用命令
 
-### 门禁（提交前跑这个）
+### 门禁
+
+提交前跑全量。分层按域切，不按快慢切。每一层都是该域的完整验证，而域的边界就是开发者思考的边界。
 
 ```bash
-bash scripts/check-all            # 全部八项（后端 68s / 2041 用例，前端 26s / 1733 用例，2026-12-07 实测）
+bash scripts/check-all            # 全部九项（后端 68s / 2041 用例，前端 26s / 1733 用例，2026-12-07 实测）
 bash scripts/check-all frontend   # 只改前端时（tsc + lint + vitest）
 bash scripts/check-all backend    # 只改后端时（pytest）
 bash scripts/check-all cli        # 只改 limo_cli / QueryService 时（16 项契约）
 bash scripts/check-all docs       # 只改文档时（「第 N 节」交叉引用，约 0.2s）
+bash scripts/check-all prose      # 只改注释或文档时（新增正文的标记密度，约 0.1s）
 bash scripts/check-all quick      # 约 5s，仅 tsc + lint
 ```
 
-分层的轴是「域」不是「快慢」：每层都是该域的完整验证，而域的边界就是开发者
-思考的边界（"我在改前端"）。⚠️ `quick` 是唯一例外，它只看得到类型 / lint 能看见的
-东西，本轮 25 项审计发现里没有一项是它能抓到的（全是静默失效、同源漂移、死代码，
-必须跑起来才现形），别拿它的绿当「没问题」。
+`quick` 是唯一不构成验证的一层。它只看得到类型和 lint 能看见的东西。2026-10 那轮 25 项审计发现里，没有一项是它抓到的，全是静默失效、同源漂移和死代码，必须跑起来才现形。不要拿它的绿当「没问题」。
 
-⚠️ `docs` 层是文档域（`scripts/check-doc-refs.py`，独立脚本、零依赖、约 0.2s）：
-校验每份 md 里所有「第 N 节」都指向本文件真实存在的编号标题。判据与已知边界见该
-脚本 docstring；它刻意不并进 `quick` / `frontend`（那两层的语义是「前端代码没问
-题」，而文档引用失效与前端类型毫无关系）。工具本身用 `--selftest` 自证有区分力。
+`docs` 层跑 `scripts/check-doc-refs.py`，独立脚本，零依赖，约 0.2 秒。它校验每份 md 里所有「第 N 节」都指向本文件真实存在的编号标题。判据和已知边界写在脚本的 docstring 里。它刻意不并进 `quick` 或 `frontend`，因为那两层的语义是「前端代码没问题」，而文档引用失效与前端类型无关。脚本自带 `--selftest`。
 
-⚠️ 本脚本不重新实现任何检查，`cli` 那层就是 `bash scripts/check-cli`。编排脚本
-复刻被编排的脚本，是「同源漂移」最经典的入口（模式 #54）。失败时它会先打关键行
-再打输出尾部（实测：pytest 失败时尾部 20 行里 18 行是 FastAPI 的 deprecation 堆栈，
-只给 tail 等于给了一屏噪音）。
+`prose` 层跑 `scripts/check-prose.py`，只看新增行，存量旧写法不拦。阈值和例子见 [writing-style.md](docs/writing-style.md)。
 
-什么时候跑哪一层（2026-11-07 补）。分层的意义是缩小范围，不是攒一个绿色的数字：
+`check-all` 不重新实现任何检查。`cli` 那层就是 `bash scripts/check-cli`。编排脚本复刻被编排的脚本，是同源漂移最经典的入口（模式 #54）。失败时它先打关键行，再打输出尾部。pytest 失败时尾部 20 行里常有 18 行是 FastAPI 的 deprecation 堆栈，只给 tail 等于给一屏噪音。
+
+什么时候跑哪一层：
 
 - 开发过程中只跑本次改动影响到的最小相关测试，不要每改一步就重跑同一组。
-- 全量门禁在准备提交时跑一次。跨模块、公共类型、持久化、启动链路、构建配置这类
-  高风险改动，扩大到能覆盖本次风险的范围即可。
-- 不为「安心」跑无关测试。
-- 反向也成立：「不跑无关测试」不等于跳过必要验证。提交前，本次改到的路径必须全绿。
+- 准备提交时跑一次全量。跨模块、公共类型、持久化、启动链路、构建配置这类高风险改动，扩大到能覆盖本次风险的范围即可。
+- 不为安心跑无关测试。
+- 反过来，「不跑无关测试」也不等于跳过必要验证。提交前，本次改到的路径必须全绿。
 
-### 后端（Python/FastAPI）
+### 后端（Python / FastAPI）
 
 ```bash
 cd backend
-# 开发启动（端口 7413，--reload 已启用）
+# 开发启动，端口 7413，--reload 已启用
 uv run uvicorn main:app --host 127.0.0.1 --port 7413 --reload
 
-# 注意：--reload 只重载代码变更，不重跑 startup event。
-# 修改 config.yaml / 适配器注册 / 引擎注册后需手动重启。
-# ⚠️ 同理：`agent/prompts/*.md` 由**模块级单例** `PromptLoader` 在导入时读一次并缓存
-# （`agent/prompts/__init__.py`），而 --reload 默认只监听 *.py —— 只改 .md、没有任何
-# .py 变更时**不会重载**，对话侧会继续用旧规范而零报错（改了 prompts 却没生效的静默版本）。
+# --reload 只重载代码变更，不重跑 startup event。
+# 改过 config.yaml、适配器注册或引擎注册后，要手动重启。
+# 同理，agent/prompts/*.md 由模块级单例 PromptLoader 在导入时读一次并缓存
+# （agent/prompts/__init__.py），而 --reload 默认只监听 *.py。
+# 只改 .md、没有任何 .py 变更时不会重载，对话侧会继续用旧规范，零报错。
 
-# 运行测试：全量走 `bash scripts/check-all backend`；单跑某个文件直接
-# `pytest tests/test_xxx.py`（文件名与 docstring 写明用途，共 146 个文件 / 2041 用例）
-# ⚠️ 带 `pytest` 标记的四个（2026-10-06 起）必须用 pytest 调用：它们原先顶层是模块级
-# 裸调用，`python tests/x.py` 能跑，但 `pytest tests/` 扫过去**一片绿而根本不产生用例**（假绿）
+# 运行测试：全量走 bash scripts/check-all backend；单跑某个文件直接 pytest tests/test_xxx.py。
+# 文件名与 docstring 写明用途，共 146 个文件 / 2041 用例。
+# 带 pytest 标记的四个必须用 pytest 调用（2026-10-06 起）。它们原先顶层是模块级裸调用，
+# python tests/x.py 能跑，但 pytest tests/ 扫过去一片绿而根本不产生用例。
 pytest tests/test_adapters.py        # 适配器注册 + 路由
 pytest tests/test_engines.py         # 引擎注册 + 查找
 pytest tests/test_plugin_loader.py   # 插件加载器
 pytest tests/test_epub_pipeline.py   # EPUB 一键解读
 
 python tests/test_e2e_smoke.py       # 端到端冒烟（36 断言，需后端已启动）
-                                     # ⚠️ 已收进 main() 且被 conftest.py::collect_ignore 排除，
-                                     # pytest 不会收集它（此前会被收集并静默起后端 + 污染真实配置）
+                                     # 已收进 main() 且被 conftest.py::collect_ignore 排除，
+                                     # pytest 不会收集它。此前会被收集并静默起后端、污染真实配置。
 ```
 
-### 前端（React/TypeScript/Vite）
+### 前端（React / TypeScript / Vite）
 
 ```bash
 cd frontend
-npm run dev       # 开发服务器，端口 5173，API 代理 → 127.0.0.1:7413
+npm run dev       # 开发服务器，端口 5173，API 代理到 127.0.0.1:7413
 npm test          # vitest（125 文件 / 1733 用例，2026-12-05 实测 26s）
 npm run build     # 类型检查 + 生产构建
 npm run lint      # oxlint
 ```
 
-### 只读命令行（`limo`）
+### 只读命令行（limo）
 
 ```bash
 cd backend
@@ -440,30 +402,25 @@ bash restart-backend.sh [port] # 杀端口进程后重启
 
 ### Tauri 桌面打包
 
-> 正文见 [docs/BUILD.md](docs/BUILD.md)（2026-11-07 迁入）。那里有完整的
-> PyInstaller → 重命名 exe → 复制 ffmpeg → Tauri 四步流程、`hiddenimports` 清单、
-> spec 中已固化的配置（certifi / OpenSSL DLL / KaTeX 字体 / searxng），以及常见陷阱。
+打包流程的正文在 [docs/BUILD.md](docs/BUILD.md)。那里有 PyInstaller、重命名 exe、复制 ffmpeg、Tauri 四步流程，`hiddenimports` 清单，spec 里已经固化的配置（certifi、OpenSSL DLL、KaTeX 字体、searxng），以及常见陷阱。
 
-三条最常踩的：必须在项目根执行 Python 且必须带 `--distpath`；
-`--noconfirm` 会删掉手动复制的 ffmpeg 与带后缀 exe（每次都要重做）；
-新增依赖后要同步 spec 的 `hiddenimports` 与 `collect_all`。
+最常踩的三条：必须在项目根执行 Python，并且必须带 `--distpath`；`--noconfirm` 会删掉手动复制的 ffmpeg 和带后缀的 exe，每次都要重做；新增依赖后要同步 spec 的 `hiddenimports` 和 `collect_all`。
 
-### 密钥与凭据（运维脚本）
+### 密钥与凭据
 
 ```bash
 python scripts/check-secrets.py --check                        # 自检：数据目录有无明文
 python scripts/check-secrets.py --check --root ~/.limo --root "$LOCALAPPDATA/LiMo"
 python scripts/check-secrets.py --selftest                     # 检查 DPAPI 可用性
 
-python scripts/migrate-secrets.py --check     # 只报告会改什么，**不写任何文件**（exit 1 = 需要迁移）
+python scripts/migrate-secrets.py --check     # 只报告会改什么，不写任何文件（exit 1 = 需要迁移）
 python scripts/migrate-secrets.py             # 执行迁移（建议先关掉 LiMo）
 python scripts/migrate-secrets.py --rollback  # 还原：密钥库的值填回 YAML + 删库
 ```
 
-退出码三态（两脚本一致）：`0` 完成/干净 ｜ `1` 需要迁移/发现明文/失败 ｜ `2` 脚本自身出错。
-少了 2 这一档，「脚本崩了」与「查出问题」在 CI 上是同一个 1，无法区分。
+退出码有三态，两个脚本一致：0 表示完成或干净，1 表示需要迁移、发现明文或失败，2 表示脚本自身出错。少了 2 这一档，「脚本崩了」和「查出问题」在 CI 上都是同一个 1，无法区分。
 
-⚠️ 迁移前必读：迁移工具刻意不写明文备份（那等于在磁盘上新增一份静默的明文副本，正是要消灭的东西），需要额外保险请手动把 `config.yaml` 复制到库目录之外；回滚由 `--rollback` 承担。幂等的前提是「先把密钥库的值 inject 回来再 save」，密钥库解不开时必须中止（继续下去 `save_config` 会把它删掉）。
+迁移前必读：迁移工具刻意不写明文备份，因为那等于在磁盘上新增一份静默的明文副本，正是要消灭的东西。需要额外保险，请手动把 `config.yaml` 复制到库目录之外；回滚由 `--rollback` 承担。幂等的前提是先把密钥库的值 inject 回来再 save；密钥库解不开时必须中止，继续下去 `save_config` 会把它删掉。
 
 ### 临时/实验脚本约定（两条路，判据是「三个月后还要不要它」）
 
