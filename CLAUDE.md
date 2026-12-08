@@ -458,42 +458,42 @@ python scripts/migrate-secrets.py --rollback  # 还原：密钥库的值填回 Y
 
 ### 临时/实验脚本约定（两条路，判据是「三个月后还要不要它」）
 
-**分流判据**：*这个脚本的产出，会不会在三个月后被用来回答「当时为什么这么选」？*
+**分流判据**：*脚本产出三个月后会不会用来回答「当时为什么这么选」？*
 
 | 会 | 不会 |
 |---|---|
-| → `_experiments/NN-主题/`（**长期保留**） | → `backend/_*.py`（**用完即删**） |
-| 有对照、有量化结果、结论影响技术选型 | 打印一下、看一眼、确认某处行为 |
+| `_experiments/NN-主题/`（**长期保留**） | `backend/_*.py`（**用完即删**） |
+| 有对照、量化结果、影响选型 | 打印、看一眼、确认行为 |
 
 #### A. 探索性调试 → `_` 前缀，用完即删
 
-后端/前端根目录允许存在 `_` 前缀的一次性验证脚本（如 `backend/_chart_verify.py`），用于逐点排查（渲染验证、像素体检、API 探活）：
-- **命名**：一律 `_` 前缀（`backend/_*.py`），git status 一眼可辨
-- **用完即删**：结论得出后立即删除，不留残骸。少数用户明确要求保留的（如 `_type_demo_gen.py`）例外，但**绝不提交 git**
-- **绝不进打包**：PyInstaller/`tsc` 不收集 `_` 前缀文件；`git add` 时显式排除
-- **结论沉淀**：有价值的排查结论写回 CHANGELOG 或对应模块注释，脚本本身不保留
+后端/前端根目录可放 `_` 前缀一次性脚本（如 `backend/_chart_verify.py`），做逐点排查（渲染、像素、API 探活）。
+- **命名**：一律 `_` 前缀（`backend/_*.py`）
+- **用完即删**：结论得出即删。用户明确要求保留的（如 `_type_demo_gen.py`）可留，**不提交 git**
+- **不进打包**：PyInstaller/`tsc` 不收 `_` 前缀；`git add` 显式排除
+- **结论沉淀**：写回 CHANGELOG 或模块注释，脚本不留
 
 #### B. 验证性实验 → `_experiments/`，可复现、可复盘
 
-**「跑过一次得到一串数字」不是实验，是观察。** 实验 = 有对照组 + 有量化结果 + 有「与预期的偏差」，
-且**三个月后换个 agent 照着 README 能重跑出同一个结论**。每个实验目录必须回答五段：
+**「跑过一次得一串数字」是观察，不是实验。** 实验 = 对照组 + 量化结果 + 与预期的偏差，
+**三个月后换 agent 照 README 能重跑出同一结论**。实验目录回答五段：
 
-1. **怎么测的** —— 数据从哪来、判据是什么、对照组怎么设、哪些变量被固定
-2. **测出来的结构如何** —— 变量怎么组合、每个格子跑的是什么、样本量
-3. **得出的结果如何** —— 表格 + 结论 + **与预期的偏差**（偏差比符合预期更有信息量）
-4. **已知边界** —— 这个结论在什么条件下不成立
-5. **怎么复现** —— 一条命令 + 跑之前要准备什么
+1. **怎么测的**：数据来源、判据、对照组、固定变量
+2. **测出来的结构**：变量组合、每格跑什么、样本量
+3. **得出的结果**：表格 + 结论 + **与预期的偏差**（偏差比符合预期更有信息量）
+4. **已知边界**：结论在什么条件下不成立
+5. **怎么复现**：一条命令 + 跑前准备
 
-约定（详见 [_experiments/README.md](_experiments/README.md)）：
-- 脚本**不写死绝对路径**（用 `Path(__file__).resolve().parents[N]` 推导仓库根），整个目录挪位置也能跑
-- `results/` 存**原始 stdout**，不存手工整理的摘要 —— 摘要进 README，原始输出用来核对「当时真的跑出来了」
-- 改了脚本就重跑、换新日期文件，**旧的不要删**（能看出结论是否随时间漂移）
-- ⚠️ **判据与数据不许复制第二份**：实验脚本应当 `import` 产品侧已有的评测脚本（`backend/scripts/eval_search.py` 的 `EVAL` / `_load`）。
-  抄一份的失效形态是「产品侧改了题，实验还在跑旧题，两边都算对了」
+约定（见 [_experiments/README.md](_experiments/README.md)）：
+- 脚本**不写死绝对路径**（`Path(__file__).resolve().parents[N]` 推导仓库根），目录挪位也能跑
+- `results/` 存**原始 stdout**，不存手工摘要；摘要进 README，原始输出用于核对「当时真跑出来了」
+- 改脚本就重跑、换新日期文件，**旧的不删**（看结论是否漂移）
+- ⚠️ **判据与数据不许复制第二份**：实验脚本 `import` 产品侧评测脚本（`backend/scripts/eval_search.py` 的 `EVAL` / `_load`）。
+  抄一份的失效形态：产品侧改题，实验跑旧题，两边都算对
 
 #### 两条路共用：隔离要自证，不能靠直觉
 
-验证脚本动的是**真实路径还是沙箱**必须由**断言**回答。2026-10-04 一期验证时，`env = dict(os.environ, LIMO_CONFIG=..., LIMO_SECRETS=...)` **只传给了 subprocess**，当前进程里 `save_config()` 用的是真实路径 → 写出了 `%LOCALAPPDATA%\LiMo\secrets.bin`。「我设了环境变量」是直觉，「当前进程的 `os.environ` 里确实有」才是事实 —— 脚本跑完先断言「未污染真实位置」（模式 #58）
+验证脚本动真实路径还是沙箱，必须由**断言**回答：仅设环境变量不够，当前进程的 `os.environ` 才是事实；跑完断言「未污染真实位置」（模式 #58）
 
 ### 模型预设核对（开发期脚本）
 
@@ -509,35 +509,17 @@ python scripts/probe-models.py --metadata-only     # 无厂商 Key 也能跑（�
 python scripts/probe-models.py --no-proxy          # 代理软件没开时直连
 ```
 
-⚠️ **两个脚本都吃应用的 `fetch.proxy`**（`configure_proxy_from_config`，与后端启动同源）：
-境外厂商走代理、`fetch.proxy_bypass` 里的国内域名直连。代理软件没开时连接会被拒绝
-（`WinError 10061`），加 `--no-proxy` 直连即可。**模型刷新/脚本/应用三条链的代理
-结论必须一致**，否则「应用里正常、脚本超时」会被误判成脚本坏了。
+⚠️ **两脚本都吃 `fetch.proxy`**（`configure_proxy_from_config`，与后端启动同源）：境外走代理，`fetch.proxy_bypass` 内国内域名直连。代理未开时连接被拒（`WinError 10061`），加 `--no-proxy` 直连。**模型刷新/脚本/应用三条链代理结论必须一致**，否则「应用正常、脚本超时」会误判成脚本坏了。
 
-⚠️ **三者互补，不替代**：`check-models.py` 拉 models.dev（覆盖面广但滞后、口径混用）；
-`probe-models.py` 同时查厂商 `/models`（该渠道**当下真实在售的 id**）、
-OpenRouter `/api/v1/models`（总上下文 / image·video·file 模态 / `reasoning_effort`）
-与 LiteLLM cost map（image·video 模态 / `supports_reasoning`）。三类来源回答的问题不同，
-报告把它们并排列出，**冲突标出、不自动裁决**。
+⚠️ **三者互补，不替代**：`check-models.py` 拉 models.dev（覆盖广、滞后、口径混用）；`probe-models.py` 查厂商 `/models`（当下真实在售 id）、OpenRouter `/api/v1/models`（总上下文 / image·video·file 模态 / `reasoning_effort`）、LiteLLM cost map（image·video 模态 / `supports_reasoning`）。三类来源问题不同，报告并排列出，**冲突标出、不自动裁决**。
 
-⚠️ **两条口径不能混**：LiteLLM 的 `max_input_tokens` 是**最大输入**，不是总窗口
-（Qwen4 Max 官方 991,808 输入 / 1M 总窗口）；只有 OpenRouter 的 `context_length`
-参与总窗口比较。`document` 位也**不能**从 OpenRouter 的 `file` 模态或 LiteLLM 的
-`supports_pdf_input` 直接采用——那是聚合渠道的能力，不等于直连厂商认 OpenAI `file` 块。
+⚠️ **两条口径不能混**：LiteLLM `max_input_tokens` 是**最大输入**，不是总窗口（Qwen4 Max 官方 991,808 输入 / 1M 总窗口）；只有 OpenRouter `context_length` 参与总窗口比较。`document` 位**不能**从 OpenRouter `file` 模态或 LiteLLM `supports_pdf_input` 直接采用：那是聚合渠道能力，不等于直连厂商认 OpenAI `file` 块。
 
-产出仍是**问题不是答案**：A 类只是候选新模型，B 类（预设有、live 没有）可能只是
-端点不列历史模型；**不自动改 `DEFAULT_CONFIG`**，确认官方页后手工更新预设。
-Key 从 `load_config()` 读取，只用于请求头，不打印、不落盘。
+⚠️ **产出是「问题」不是「答案」**：A 类只是候选新模型，B 类（预设有、live 没有）可能只是端点不列历史模型。**不自动改 `DEFAULT_CONFIG`**，确认官方页后手改；Key 从 `load_config()` 读取，只用于请求头，不打印、不落盘。只说「值得去官方页看一眼」，不说「预设错了」。models.dev 是社区聚合数据，实测三类问题：口径混用（1000000 vs 1048576，8 条不一致占 4 条）、乐观标注（anthropic haiku 标 200K，sonnet/opus 标 1M）、覆盖率 54%（缺口在最新/最冷门模型）。**一切以官方页为准**，脚本只决定「打开哪一页」。
 
-⚠️ **本脚本的产出是「问题」，不是「答案」**——它只说「这条值得去官方页看一眼」，不说「预设错了」。
-models.dev 是社区聚合数据，实测三类问题：口径混用（1000000 vs 1048576，8 条不一致里占 4 条）、
-乐观标注（anthropic 自家 haiku 标 200K 而 sonnet/opus 标 1M）、覆盖率仅 54%（缺口正落在最新/最冷门模型上）。
-**一切以官方页为准**，脚本的唯一用途是决定「打开哪一页」。
+报告四类：**A** 可能有新模型（剔除 `RETIRED_MODEL_IDS` 墓碑）/ **B** 可能已下架 / **C** 数值不一致 / **D** 预设缺字段（max_tokens、价格）。**能力位不参与核对**：models.dev `modalities` 说「能读 PDF」，与 OpenAI 兼容端点认不认 `file` 块是两回事（模式 #51），只能逐家查官方文档手标。
 
-报告四类：**A** 可能有新模型（剔除了 `RETIRED_MODEL_IDS` 的墓碑）/ **B** 可能已下架 / **C** 数值不一致 / **D** 预设缺失的字段（max_tokens、价格）。
-**能力位不参与核对**——models.dev 的 `modalities` 说「模型能读 PDF」，与我们走 OpenAI 兼容端点认不认 `file` 块是两回事（模式 #51），该位仍只能逐家查官方文档后手标。
-
-⚠️ **新增 provider 时必须同步 `PROVIDER_MAP`**（无上游目录则加进 `NO_UPSTREAM`）——漏了不会报错，只是**从不提及那一整个厂商**，看起来像「那家没有变更」。`backend/tests/test_check_models.py` 有守卫钉住（含「守卫真会红」的对照实验）。
+⚠️ **新增 provider 必须同步 `PROVIDER_MAP`**（无上游目录则加进 `NO_UPSTREAM`）。漏了不报错，只是**从不提及该厂商**，像「那家没变更」。`backend/tests/test_check_models.py` 有守卫（含「守卫真会红」对照实验）。
 
 ## 架构
 
