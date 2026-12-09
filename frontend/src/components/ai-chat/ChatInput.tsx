@@ -21,6 +21,7 @@ import {
 } from '../../lib/chat-prefs'
 import { SCALES, type ChatScale } from './scale'
 import { estimateTokenLength, formatTokens } from '../../utils/token'
+import { calcUsageCost } from '../../lib/usage'
 
 interface ChatInputProps {
   scale: ChatScale
@@ -159,11 +160,13 @@ export function ChatInput({ scale }: ChatInputProps) {
 
   // 每轮 token 用量 + 费用估算（C4；未配价格则不显示费用）
   const lastUsage = useChatStore(st => st.lastUsage)
+  const totalUsage = useChatStore(st => st.totalUsage)
   const priceIn = useChatStore(st => st.priceIn)
   const priceOut = useChatStore(st => st.priceOut)
-  const cost = lastUsage && (priceIn != null || priceOut != null)
-    ? ((lastUsage.prompt * (priceIn ?? 0)) + (lastUsage.completion * (priceOut ?? 0))) / 1e6
-    : null
+  const cost = calcUsageCost(lastUsage, priceIn, priceOut)
+  const totalText = (totalUsage.prompt || totalUsage.completion)
+    ? ` · 会话 Σ ${formatTokens(totalUsage.prompt)}→${formatTokens(totalUsage.completion)}`
+    : ''
 
   const autoGrow = () => {
     const el = taRef.current
@@ -350,7 +353,7 @@ export function ChatInput({ scale }: ChatInputProps) {
           <span className="shrink-0 text-[10px] text-disabled">
             {formatTokens(contextTokens)}{budget ? `/${formatTokens(budget)}` : ''}
             {inputTokens > 0 && ` · 本条 ${formatTokens(inputTokens)}`}
-            {lastUsage && ` · 本轮 ${formatTokens(lastUsage.prompt)}→${formatTokens(lastUsage.completion)}`}
+            {lastUsage && ` · 本轮 ${formatTokens(lastUsage.prompt)}→${formatTokens(lastUsage.completion)}`}{totalText}
             {cost != null && ` ≈¥${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`}
           </span>
         </div>

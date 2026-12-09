@@ -39,6 +39,50 @@ async def _create_with_retry(coro_factory: Callable[[], Any], retries: int = 2) 
             await asyncio.sleep(1 + attempt * 2)  # 退避：1s / 3s
 
 
+def _merge_usage(sink: dict | None, usage) -> None:
+    """把 provider 的 usage 累加进 sink；兼容 SDK 对象和 dict。"""
+    if sink is None or usage is None:
+        return
+    def g(obj, key):
+        return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+    for key in ("prompt_tokens", "completion_tokens"):
+        v = g(usage, key) or 0
+        if v:
+            sink[key] = sink.get(key, 0) + int(v)
+    for detail_key, bucket in (("prompt_tokens_details", "cached_tokens"),
+                               ("completion_tokens_details", "reasoning_tokens")):
+        details = g(usage, detail_key)
+        if details:
+            v = g(details, bucket) or 0
+            if v:
+                sink[bucket] = sink.get(bucket, 0) + int(v)
+
+
+def _has_usage(sink: dict | None) -> bool:
+    return bool(sink and (sink.get("prompt_tokens") or sink.get("completion_tokens")))
+
+
+def _done_event(sink: dict | None, **extra) -> dict:
+    ev = {"type": "done", **extra}
+    if _has_usage(sink):
+        ev["usage"] = dict(sink)
+    return ev
+
+
+async def _create_stream_with_usage(llm, **kwargs):
+    """流式请求带上 usage；兼容网关不认 stream_options 时去掉重试一次。"""
+    try:
+        return await llm.client.chat.completions.create(
+            **kwargs, stream_options={"include_usage": True})
+    except Exception as e:
+        if "stream_options" not in str(e).lower():
+            return await _create_with_retry(
+                lambda: llm.client.chat.completions.create(**kwargs))
+        log.warning("LLM 流式带 stream_options 失败，去掉后重试: %s", str(e)[:120])
+        return await _create_with_retry(
+            lambda: llm.client.chat.completions.create(**kwargs))
+
+
 def _tool_display(tool_name: str, args: dict) -> str:
     """生成工具调用的安全展示文案（不暴露本地路径/完整 URL）"""
     if tool_name == "search_web":
@@ -396,10 +440,12 @@ class AgentRunner:
         而 `self._tool_defs` 为空时本函数会误判成「无工具 → 直接流式回答」。
         两个消费点（`routers/chat.py` 的流式与非流式）里只有流式会传它。
         """
+        usage_sink: dict = {}
         if server_tools:
             async for event in self._stream_with_server_tools(
                 system_prompt, user_message, history, cancel_event,
                 with_title=with_title, safety_check=safety_check,
+                usage_sink=usage_sink,
             ):
                 yield event
             return
@@ -417,7 +463,8 @@ class AgentRunner:
 
             # 无工具 → 直接流式回答
             if not self._tool_defs:
-                async for event in self._stream_response(messages, cancel_event):
+                async for event in self._stream_response(
+                        messages, cancel_event, usage_sink):
                     yield event
                 return
 
@@ -435,6 +482,7 @@ class AgentRunner:
                 yield {"type": "error", "message": f"LLM 调用失败: {str(e)[:200]}"}
                 return
 
+            _merge_usage(usage_sink, getattr(response, "usage", None))
             msg = response.choices[0].message
 
             # 无工具调用 → 直接返回（已有答案，不需要额外流式调用）
@@ -443,7 +491,7 @@ class AgentRunner:
                          round=round_i + 1, chars=len(msg.content or ""))
                 if msg.content:
                     yield {"type": "text", "text": msg.content}
-                yield {"type": "done"}
+                yield _done_event(usage_sink)
                 return
 
             # 有工具调用 → 执行
@@ -514,7 +562,7 @@ class AgentRunner:
             "role": "user",
             "content": "请基于以上对话和工具调用结果给出最终回答（使用中文）。",
         })
-        async for event in self._stream_response(messages, cancel_event):
+        async for event in self._stream_response(messages, cancel_event, usage_sink):
             yield event
 
     async def _stream_with_server_tools(
@@ -526,6 +574,7 @@ class AgentRunner:
         *,
         with_title: bool = False,
         safety_check: bool = False,
+        usage_sink: dict | None = None,
     ) -> AsyncGenerator[dict, None]:
         """深度联网：只带两个内置服务端工具，一次请求出完整回答。
 
@@ -573,19 +622,22 @@ class AgentRunner:
         last_status = ""
         filtered = False
         try:
-            stream = await _create_with_retry(
-                lambda: self.llm.client.chat.completions.create(
-                    model=self.llm.model,
-                    messages=messages,
-                    tools=[{"type": t} for t in SERVER_TOOLS],
-                    temperature=0.7,
-                    stream=True,
-                    # `title` / `safety_check` 不是 OpenAI 协议字段，只能走 extra_body
-                    extra_body=extra or None,
-                ))
+            stream = await _create_stream_with_usage(
+                self.llm,
+                model=self.llm.model,
+                messages=messages,
+                tools=[{"type": t} for t in SERVER_TOOLS],
+                temperature=0.7,
+                stream=True,
+                # `title` / `safety_check` 不是 OpenAI 协议字段，只能走 extra_body
+                extra_body=extra or None,
+            )
             async for chunk in stream:
                 if cancel_event and cancel_event.is_set():
                     raise CancelledError()
+                _merge_usage(usage_sink, getattr(chunk, "usage", None))
+                if not chunk.choices:
+                    continue
                 choice = chunk.choices[0]
                 delta = choice.delta
                 if getattr(choice, "finish_reason", None) == "content_filter":
@@ -631,7 +683,7 @@ class AgentRunner:
                        "display": _SERVER_ACTION_DISPLAY[action]}
             yield {"type": "tool_result", "tool": action,
                    "summary": "已停止", "refs": [], "sources": []}
-            yield {"type": "done", "cancelled": True}
+            yield _done_event(usage_sink, cancelled=True)
             return
         except Exception as e:
             # 工具气泡必须收尾，否则前端那个气泡会一直转（同 `_stream_response`
@@ -663,24 +715,28 @@ class AgentRunner:
         if filtered:
             yield {"type": "error", "message": "内容安全审核拒绝，已停止生成"}
             return
-        yield {"type": "done"}
+        yield _done_event(usage_sink)
 
     async def _stream_response(
         self, messages: list[dict], cancel_event: asyncio.Event | None,
+        usage_sink: dict | None = None,
     ) -> AsyncGenerator[dict, None]:
         """用完整消息历史流式输出最终回答"""
         try:
             # create 阶段可重试；stream 中途失败不重试（下方 except 直接 error）
-            stream = await _create_with_retry(
-                lambda: self.llm.client.chat.completions.create(
-                    model=self.llm.model,
-                    messages=messages,
-                    temperature=0.7,
-                    stream=True,
-                ))
+            stream = await _create_stream_with_usage(
+                self.llm,
+                model=self.llm.model,
+                messages=messages,
+                temperature=0.7,
+                stream=True,
+            )
             async for chunk in stream:
                 if cancel_event and cancel_event.is_set():
                     raise CancelledError()
+                _merge_usage(usage_sink, getattr(chunk, "usage", None))
+                if not chunk.choices:
+                    continue
                 delta = chunk.choices[0].delta
                 # deepseek 系列思考链：reasoning_content 单独事件，前端折叠展示
                 if getattr(delta, "reasoning_content", None):
@@ -688,7 +744,7 @@ class AgentRunner:
                 if delta.content:
                     yield {"type": "text", "text": delta.content}
         except CancelledError:
-            yield {"type": "done", "cancelled": True}
+            yield _done_event(usage_sink, cancelled=True)
             return
         except Exception as e:
             yield {"type": "error", "message": str(e)[:200]}
