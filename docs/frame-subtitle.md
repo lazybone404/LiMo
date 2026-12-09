@@ -1,6 +1,6 @@
 # 画面字幕：设计与交互
 
-状态：未实现，计划中（2026-12-09）。原型在本地 `_experiments/10-quote-card/`，不入库。
+状态：未实现，计划中（2026-12-09）。原型在本地 `_experiments/10-quote-card/`，不入库。交接工作单见 [frame-subtitle-plan.md](frame-subtitle-plan.md)。
 
 ## 一、解决什么
 

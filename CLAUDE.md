@@ -114,6 +114,7 @@ data-font="system|kaiti|wenkai|…" ← 阅读字体（5种，4系统+1web）
 | [chart-pipeline.md](docs/chart-pipeline.md) | 图表管道：fig 与 chart 双协议 / 十种布局算子 / 形状层 / 校验链 / PIL 自绘渲染器 | 改图表生成、布局算子、SVG 渲染 |
 | [engines.md](docs/engines.md) | 五类引擎（ASR / OCR / Doc / Embedding / Rerank）+ `engine_bindings` 子场景 + 插件三族基类与分派 | 加引擎、改绑定、动插件契约 |
 | [frame-subtitle.md](docs/frame-subtitle.md) | 画面字幕：触发条件、交互、状态与落点（计划中） | 实现画面字幕识别前 |
+| [frame-subtitle-plan.md](docs/frame-subtitle-plan.md) | 画面字幕与对话用量的交接计划：状态、决策、分阶段任务、验收 | 接手画面字幕或对话用量时先读 |
 | [plugins.md](docs/plugins.md) | 插件标准：六个模板 + 三类基类（含常驻子进程 NDJSON 协议）+ 开发 API + `precheck` + GitHub 安装 + 安全声明 | 开发 / 安装 / 调试插件 |
 | [frontend-patterns.md](docs/frontend-patterns.md) | 前端开发手册：状态管理 / 取消机制 / TaskPanel / 布局 / 主题轴 / `limo-block` / 十二种内容块 | 改前端任何东西；先读开头的「关键陷阱速查」 |
 | [export-pipeline.md](docs/export-pipeline.md) | 导出架构 / 两条路径 / Tab→内容映射 / PDF 导出 / 打印 CSS / 卡片骨架跟随 / 新增格式落点清单 | 改导出、新增 tab 或格式、改打印样式 |
