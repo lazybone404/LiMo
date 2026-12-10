@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -334,44 +335,38 @@ class VideoAdapter(PipelineAdapter):
 
         pg("downloading", "done", "音频下载完成", 35)
 
-        # ── Step 2: 提取音频（一律转码，与本地文件那条路径同源）──
-        # ⚠️ 原先这里有「下载回来的已是 mp3/m4a/aac/opus 就跳过」的捷径，与本地文件
-        # 那条路径是**同一个错误的两份**：引擎认的格式与下载格式是两回事。统一转码
-        # 之后，两条路径对「音频怎么进引擎」只有一个答案。
-        pg("extracting_audio", "running", "提取音频...", 40)
+        audio_path = None
         try:
-            audio_path = await asyncio.to_thread(self._extract_audio, video_path)
-            pg("extracting_audio", "done", "音频提取完成", 50)
-        except Exception as e:
-            raise FatalError(f"音频提取失败: {e}")
-
-        # ── Step 3: ASR ──
-        pg("transcribing", "running", "语音转写中...（可能需要几分钟）", 55)
-        asr_result = await self._transcribe(audio_path, warnings)
-
-        if not asr_result.get("segments"):
-            # 汇总 ASR 失败原因
-            fail_reasons = [w for w in warnings
-                            if "失败" in w or "不可用" in w or "未识别" in w or "绑定" in w]
-            detail = "; ".join(fail_reasons) if fail_reasons else "所有语音识别引擎均失败"
-            raise FatalError(f"语音转写失败: {detail}")
-
-        pg("transcribing", "done", f"转写完成 ({len(asr_result.get('segments', []))}段)", 85)
-        pg("done", "done", "导入完成", 100)
-
-        # 清理
-        for p in [video_path, audio_path]:
-            if p and p.exists():
-                try: p.unlink()
-                except OSError: pass
-        # 清理下载临时目录（_download 用 mkdtemp 创建，视频已消费 → 删空目录防残留）
-        if video_path:
+            pg("extracting_audio", "running", "提取音频...", 40)
+            reason = await asyncio.to_thread(self.pending_reason, video_path)
+            if not reason:
+                try:
+                    audio_path = await asyncio.to_thread(self._extract_audio, video_path)
+                except Exception as e:
+                    raise FatalError(f"音频提取失败: {e}") from e
+                pg("extracting_audio", "done", "音频提取完成", 50)
+                pg("transcribing", "running", "语音转写中...（可能需要几分钟）", 55)
+                asr_result = await self._transcribe(audio_path)
+                reason = asr_result.get("pending_reason")
+            if reason:
+                return self._pending_output(reason, RawMetadata(
+                    source_title=video_info.get("title", ""),
+                    cover_url=video_info.get("thumbnail", ""),
+                    uploader=video_info.get("uploader", ""),
+                ))
+        finally:
+            for path in {video_path, audio_path} - {None}:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             try:
-                _vdir = video_path.parent
-                if _vdir.exists() and not list(_vdir.iterdir()):
-                    _vdir.rmdir()
+                video_path.parent.rmdir()
             except OSError:
                 pass
+
+        pg("transcribing", "done", f"转写完成 ({len(asr_result['segments'])}段)", 85)
+        pg("done", "done", "导入完成", 100)
 
         # 确定平台 —— 与 accept / 字幕分支共用同一批域名判据
         platform = ""
@@ -456,13 +451,14 @@ class VideoAdapter(PipelineAdapter):
 
     @retry(max_attempts=3, base_delay=2.0)
     def _download(self, url: str, cookie: str = "",
-                  on_progress=None) -> tuple[Path | None, dict]:
+                  on_progress=None, *, picture: bool = False, work_dir: Path | None = None,
+                  cancel_event=None) -> tuple[Path | None, dict]:
         """下载视频/音频，返回 (文件路径, 视频元数据)。
 
         按视频大小适配网络读超时（视频越大容忍网络卡顿越久）+ 前端提示大小/预计耗时。
         """
         import yt_dlp
-        tmp_dir = Path(tempfile.mkdtemp())
+        tmp_dir = work_dir if work_dir is not None else Path(tempfile.mkdtemp())
 
         # 请求头与 `probe()` 共用一份（抖音 UA / Cookie 的判据别写第二遍）
         headers = _request_headers(url, cookie)
@@ -493,7 +489,8 @@ class VideoAdapter(PipelineAdapter):
                 message=f"视频约 {size_mb:.0f}MB，预计下载约 {est_min} 分钟", percent=15))
 
         ydl_opts = {
-            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "format": ("bestvideo[height<=720]/best[height<=720]/bestvideo/best"
+                       if picture else "bestaudio[ext=m4a]/bestaudio/best"),
             "outtmpl": str(tmp_dir / "video.%(ext)s"),
             "noplaylist": True,
             "quiet": True, "no_warnings": True,
@@ -509,6 +506,11 @@ class VideoAdapter(PipelineAdapter):
             ydl_opts["proxy"] = proxy
             logger.info("下载代理: %s", proxy)
 
+        if cancel_event is not None:
+            def check_cancel(_event):
+                if cancel_event.is_set():
+                    raise FatalError("操作已取消")
+            ydl_opts["progress_hooks"] = [check_cancel]
         info = {}
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -540,6 +542,28 @@ class VideoAdapter(PipelineAdapter):
                     "源视频可能已删除或仅特定地区可见（原链接失效 / 地区限制），"
                     "请检查视频是否仍可正常打开") from e
             raise FatalError(f"yt-dlp 下载失败: {e}") from e
+
+    @staticmethod
+    def pending_reason(path: Path) -> str | None:
+        """Only classify a video when the stream probe positively identifies it."""
+        try:
+            result = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type",
+                 "-of", "json", str(path)],
+                check=True, capture_output=True, timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            streams = {stream.get("codec_type") for stream in json.loads(result.stdout)["streams"]}
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            logger.debug("无法探测媒体轨道: %s", exc)
+            return None
+        if streams.intersection({"video"}) and streams.isdisjoint({"audio", "subtitle"}):
+            return "这个视频没有可用的音轨，无法从语音提取正文。"
+        return None
+
+    @staticmethod
+    def _pending_output(reason: str, metadata: RawMetadata | None = None) -> AdapterOutput:
+        return AdapterOutput("", metadata or RawMetadata(), "pending", pending_reason=reason)
 
     def _extract_audio(self, video_path: Path) -> Path:
         """用 ffmpeg 统一转成 16k 单声道 MP3（比 WAV 小 ~10×，云端 ASR 均支持）。
@@ -610,11 +634,33 @@ class VideoAdapter(PipelineAdapter):
         logger.error("ASR 绑定为空或绑定的模型不存在，请在设置 → 引擎 中选择语音转写引擎")
         return "", None, "", ""
 
-    async def _transcribe(self, audio_path: Path, warnings: list) -> dict:
+    @staticmethod
+    def _almost_silent(path: Path) -> bool:
+        """只判断持续静音是否覆盖至少 99% 的音轨。"""
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        try:
+            probe = subprocess.run([
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "csv=p=0", str(path),
+            ], check=True, capture_output=True, timeout=15, creationflags=flags)
+            duration = float(probe.stdout.strip())
+            if duration < 3:
+                return False
+            scan = subprocess.run([
+                "ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(path),
+                "-af", "silencedetect=noise=-55dB:d=3", "-f", "null", "-",
+            ], check=True, capture_output=True, timeout=120, creationflags=flags)
+            silent = sum(float(value) for value in re.findall(
+                rb"silence_duration:\s*([0-9.]+)", scan.stderr))
+            return silent / duration >= 0.99
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            logger.warning("静音预检不可用: %s", exc)
+            return False
+
+    async def _transcribe(self, audio_path: Path) -> dict:
         eng_name, engine, model_name, provider_id = self._resolve_asr_engine()
         if not engine:
-            warnings.append("ASR 绑定为空或模型不存在（设置 → 引擎 → 语音转写）")
-            return {"segments": [], "language": "unknown"}
+            raise FatalError("ASR 绑定为空或模型不存在（设置 → 引擎 → 语音转写）")
 
         # 凭据 + 模型名都注入到**副本**上（`apply_provider_credentials` 返回 copy）。
         # ⚠️ 此前是直接写注册表里的单例，且带 `not engine.api_key` 前置判断 ——
@@ -630,8 +676,13 @@ class VideoAdapter(PipelineAdapter):
         cancel_event = (self._engine_config or {}).get("cancel_event")
         if cancel_event and cancel_event.is_set():
             raise FatalError("操作已取消")
+        if (self._engine_config or {}).get("asr_silence_precheck") and provider_id in {"dashscope", "deepseek"}:
+            silent = await asyncio.to_thread(self._almost_silent, audio_path)
+            if cancel_event and cancel_event.is_set():
+                raise FatalError("操作已取消")
+            if silent:
+                return {"pending_reason": "音频几乎全程静音，已跳过付费语音转写。"}
         logger.info("ASR: 尝试 %s (model=%s)", eng_name, model_name)
-        errored = False
         try:
             result = await asyncio.to_thread(engine.run, str(audio_path), cancel_event=cancel_event)
             if result and result.segments:
@@ -646,19 +697,17 @@ class VideoAdapter(PipelineAdapter):
                     "full_text": result.full_text,
                     "engine_used": eng_name,
                 }
-            warnings.append(f"ASR {eng_name} 返回空结果")
+            if result is None:
+                raise FatalError(f"语音转写失败: {eng_name} 未返回有效结果")
         except FatalError:
-            raise  # 取消或其他致命错误，直接抛出
+            raise
         except Exception as e:
-            errored = True
-            warnings.append(f"ASR {eng_name} 失败: {e}")
             logger.warning("ASR %s 失败: %s", eng_name, str(e)[:120])
+            raise FatalError(f"语音转写失败: {eng_name}: {e}") from e
 
-        # 引擎正常返回但 0 段：这不是「引擎失败」，而是音频里没有可识别的人声
-        # （纯音乐 / 静音）。区分开，用户才不会去反复重试或换 Key。
-        warnings.insert(0, f"ASR 引擎失败: {eng_name}" if errored
-                        else "未识别到语音（音频可能只有音乐或静音）")
-        return {"segments": [], "language": "unknown"}
+        if cancel_event and cancel_event.is_set():
+            raise FatalError("操作已取消")
+        return {"pending_reason": "未识别到语音，音频可能只有音乐或静音。"}
 
     async def _adapt_local(self, input: PipelineInput, on_progress=None) -> AdapterOutput:
         """本地视频文件 → 提取音频 → ASR"""
@@ -670,39 +719,31 @@ class VideoAdapter(PipelineAdapter):
         video_path = Path(input.file_path or "")
         pg("extracting_audio", "running", "提取音频...", 30)
 
-        # 一律转码，**不做「已经是音频就跳过」的例外**（2026-11-18 改）。
-        # 那条捷径会把原始文件直接交给引擎，而引擎认的格式各不相同：DeepSeek ASR
-        # 只吃 16-bit PCM WAV 或 Ogg Opus，喂它一个 48kHz 立体声 m4a 直接 400。
-        # 统一转成 16k 单声道 mp3 之后，「用户手上有多少种格式」就不再是问题。
+        reason = await asyncio.to_thread(self.pending_reason, video_path)
+        if reason:
+            return self._pending_output(reason)
+
         try:
             audio_path = await asyncio.to_thread(self._extract_audio, video_path)
         except Exception as e:
             pg("extracting_audio", "error", f"音频提取失败: {e}", 50)
-            raise FatalError(f"音频提取失败: {e}")
+            raise FatalError(f"音频提取失败: {e}") from e
 
-        pg("extracting_audio", "done", "音频提取完成", 50)
-        pg("transcribing", "running", "语音转写中...（可能需要几分钟）", 60)
+        try:
+            pg("extracting_audio", "done", "音频提取完成", 50)
+            pg("transcribing", "running", "语音转写中...（可能需要几分钟）", 60)
+            asr_result = await self._transcribe(audio_path)
+            if reason := asr_result.get("pending_reason"):
+                return self._pending_output(reason)
+        finally:
+            if audio_path != video_path:
+                try:
+                    audio_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
-        asr_result = await self._transcribe(audio_path, warnings)
-
-        if not asr_result.get("segments"):
-            pg("transcribing", "error", "转写失败", 90)
-            # 汇总 ASR 失败原因（对齐 URL 路径）：warnings 里带「失败/不可用」的原因
-            # （如「ASR dashscope-asr 失败: DashScope API key 未配置」），让用户看到具体原因
-            fail_reasons = [w for w in warnings
-                            if "失败" in w or "不可用" in w or "未识别" in w or "绑定" in w]
-            detail = "; ".join(fail_reasons) if fail_reasons else "所有语音识别引擎均失败"
-            raise FatalError(f"语音转写失败: {detail}")
-
-        pg("transcribing", "done", f"转写完成 ({len(asr_result.get('segments', []))}段)", 95)
+        pg("transcribing", "done", f"转写完成 ({len(asr_result['segments'])}段)", 95)
         pg("done", "done", "导入完成", 100)
-
-        # 清理临时音频（原始视频文件不删）
-        if audio_path != video_path and audio_path.exists():
-            try:
-                audio_path.unlink()
-            except OSError:
-                pass
 
         return AdapterOutput(
             raw_text=json.dumps(asr_result, ensure_ascii=False),

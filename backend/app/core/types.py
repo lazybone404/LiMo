@@ -119,6 +119,7 @@ class AdapterOutput:
     raw_text: str
     metadata: RawMetadata
     engine: str  # "FunASR+Qwen-VL" | "trafilatura" | ...
+    pending_reason: str | None = None
 
 # -- Progress --
 

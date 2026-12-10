@@ -136,6 +136,7 @@ async def get_config(request: Request, cfg=Depends(get_config_dep), cfg_lock=Dep
         "data_dir": cfg.get("data_dir"),
         "agent_tools": _mask_agent_tools(cfg.get("agent_tools", {})),
         "target_language": cfg.get("target_language", "zh-CN"),
+        "asr_silence_precheck": bool(cfg.get("asr_silence_precheck")),
     }
 
 
@@ -149,6 +150,7 @@ class ConfigUpdate(BaseModel):
     data_dir: str | None = None
     agent_tools: dict[str, Any] | None = None
     target_language: str | None = None
+    asr_silence_precheck: bool | None = None
 
     model_config = {"extra": "forbid"}  # 拒绝未预期的顶层 key
 
@@ -224,6 +226,8 @@ async def update_config(data: ConfigUpdate, request: Request, cfg=Depends(get_co
         # 目标语言
         if data.target_language is not None:
             cfg["target_language"] = data.target_language
+        if data.asr_silence_precheck is not None:
+            cfg["asr_silence_precheck"] = data.asr_silence_precheck
 
         # Agent 工具配置 — Tavily API Key 脱敏保护
         if data.agent_tools:

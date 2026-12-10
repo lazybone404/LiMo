@@ -47,7 +47,7 @@ def _pick_track(info: dict) -> tuple[str, str, str] | None:
             or _pick_from_pool(info.get("automatic_captions") or {}))
 
 
-def _parse_timed_text(text: str) -> list[dict]:
+def parse_timed_text(text: str) -> list[dict]:
     """VTT / SRT → segments。只认 `-->` 行，其余（头、序号、样式）跳过。"""
     segments: list[dict] = []
     for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n")):
@@ -127,7 +127,7 @@ def fetch_subtitles(url: str, headers: dict, proxy: str = "") -> dict | None:
         if ext == "json3":
             segments = _parse_json3(json.loads(text))
         else:
-            segments = _parse_timed_text(text)
+            segments = parse_timed_text(text)
     except (requests.RequestException, ValueError) as e:
         logger.info("yt-dlp 字幕下载/解析失败（回退 ASR）: %s", str(e)[:160])
         return None

@@ -306,7 +306,15 @@ export interface SourcePluginInfo {
   precheckReason: string
 }
 
+export interface FrameSubtitleReader {
+  id: string
+  label: string
+  network: boolean
+  batch: number
+}
+
 export interface Capabilities {
+  frameSubtitle?: FrameSubtitleReader[]
   adapters: string[]
   engines: Record<string, Record<string, { supported_modes: string[] }>>
   engineProviders: Record<string, EngineProviderInfo>
@@ -409,6 +417,8 @@ export interface DocEntry {
    * 不拦的话会拿它生成一篇笔记，而产物看上去完全正常。
    */
   transcribeState?: 'pending' | 'done'
+  transcribePendingReason?: string
+  frameSubtitleLowConfidence?: boolean
   /**
    * 这篇**已有哪些生成产物**（`"notes"` / `"polished"`），由 `QueryService.list_resources`
    * 从产物索引带出（零额外读盘）。

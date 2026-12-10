@@ -37,20 +37,26 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+import pytest
 from fastapi import FastAPI
+from PIL import Image
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
+from app.adapters.video import VideoAdapter
 from app.core.errors import AppError
+from app.engines.transcript import TranscriptResult
 from app.core.search import SearchEngine
 from app.core.types import AdapterOutput, ProgressEvent, RawMetadata
 from app.storage.store import Store
+from app.services.frame_subtitle import BandWindow, SubtitleFrame
 
 import app.routers.ingest as I
 
@@ -438,3 +444,188 @@ def teardown_module():
     for d in _TMP:
         shutil.rmtree(d, ignore_errors=True)
     _TMP.clear()
+
+
+@pytest.mark.parametrize(("probe_only", "stream"), [(True, False), (False, False), (False, True)])
+def test_video_without_audio_stays_pending_until_srt(monkeypatch, tmp_path, probe_only, stream):
+    if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg and ffprobe are required for the media fixture")
+    video = tmp_path / "mute.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:d=0.2",
+        "-c:v", "mpeg4", str(video),
+    ], check=True, timeout=15)
+    adapter = VideoAdapter()
+    _patch_route(monkeypatch, adapter)
+
+    response = client.post(
+        "/api/ingest/stream" if stream else "/api/ingest",
+        data={"media_probe_only": str(probe_only).lower()},
+        files={"file": (video.name, video.read_bytes(), "video/mp4")},
+    )
+    if stream:
+        result = next(event for event in _events(response.text) if event.get("type") == "done")
+    else:
+        result = response.json()
+    assert result["status"] == "done", result
+    assert result["transcribeState"] == "pending"
+    assert "没有可用的音轨" in result["transcribePendingReason"]
+    tx_id = result["id"]
+    detail_url = f"/api/transcripts/{tx_id}"
+    detail = client.get(detail_url).json()
+    assert detail["transcribePendingReason"] == result["transcribePendingReason"]
+    assert client.post(f"{detail_url}/retranscribe").json()["status"] == "pending"
+
+    bad = client.post(f"{detail_url}/subtitles", files={"file": ("bad.srt", b"bad")})
+    assert bad.json()["code"] == "SRT_EMPTY"
+    assert client.get(detail_url).json()["transcribeState"] == "pending"
+
+    srt = "1\n00:00:00,000 --> 00:00:01,000\n手动字幕验收词\n"
+    result = client.post(
+        f"{detail_url}/subtitles", files={"file": ("clip.srt", srt.encode("utf-8"))},
+    ).json()
+    assert result["status"] == "ok", result
+    detail = client.get(detail_url).json()
+    assert detail["transcribeState"] == "done"
+    assert "transcribePendingReason" not in detail
+    assert json.loads(detail["rawText"])["segments"][0]["text"] == "手动字幕验收词"
+    assert _list_entry(tx_id)["transcribeState"] == "done"
+    assert tx_id in _search_ids("手动字幕验收词")
+    overwritten = client.post(
+        f"{detail_url}/subtitles", files={"file": ("clip.srt", srt.encode("utf-8"))},
+    )
+    assert overwritten.json()["code"] == "SRT_NOT_PENDING"
+
+
+@pytest.mark.parametrize("engine_fails", [False, True])
+def test_empty_asr_and_engine_failure_have_different_results(monkeypatch, tmp_path, engine_fails):
+    adapter = VideoAdapter()
+    _patch_route(monkeypatch, adapter)
+    source = tmp_path / "speaking.mp4"
+    source.write_bytes(b"sample")
+    monkeypatch.setattr(adapter, "pending_reason", lambda path: None)
+
+    class Engine:
+        def run(self, path, **kwargs):
+            if engine_fails:
+                raise RuntimeError("ASR offline")
+            return TranscriptResult(language="zh", duration=0.0, segments=[], full_text="")
+
+    monkeypatch.setattr(adapter, "_extract_audio", lambda path: path)
+    monkeypatch.setattr(adapter, "_resolve_asr_engine", lambda: ("test", Engine(), None, None))
+    result = client.post(
+        "/api/ingest", files={"file": (source.name, source.read_bytes(), "video/mp4")},
+    ).json()
+    detail_url = f"/api/transcripts/{result['id']}"
+    outcome = client.post(f"{detail_url}/retranscribe").json()
+    detail = client.get(detail_url).json()
+    assert detail["transcribeState"] == "pending"
+    if engine_fails:
+        assert outcome["code"] == "RETX_FAILED"
+        assert "transcribePendingReason" not in detail
+    else:
+        assert outcome["status"] == "pending"
+        assert "未识别到语音" in detail["transcribePendingReason"]
+
+def test_frame_subtitle_is_explicit_and_persists_searchable_timeline(monkeypatch, tmp_path):
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"fake")
+    _patch_route(monkeypatch, _FakeAdapter("video"))
+    result = client.post(
+        "/api/ingest", files={"file": (source.name, source.read_bytes(), "video/mp4")},
+    ).json()
+    tx_id = result["id"]
+    assert result["transcribeState"] == "pending"
+    url = f"/api/transcripts/{tx_id}/frame-subtitle"
+
+    assert client.post(url, json={"executor": "missing"}).json()["code"] == "FRAME_NO_READER"
+
+    class Reader:
+        id = "test"
+        network = True
+        batch = 1
+        label = "test OCR"
+        vision = None
+        calls = 0
+        text = ""
+
+        async def read(self, frames, work, cancel):
+            self.calls += 1
+            return [(self.text, 0.9)]
+
+    reader = Reader()
+    monkeypatch.setattr(I, "subtitle_readers", lambda _: [reader])
+    monkeypatch.setattr(I, "media_info", lambda _: (4, 240, 160))
+    monkeypatch.setattr(I, "detect_windows", lambda *args: [BandWindow(0, 4, 0.8, 0.9, True)])
+    monkeypatch.setattr(I, "select_frames", lambda *args: [
+        SubtitleFrame(1, 2, Image.new("RGB", (240, 16)), True),
+    ])
+    assert client.post(url, json={"executor": "test"}).json()["code"] == "FRAME_CONFIRM_NETWORK"
+    assert reader.calls == 0
+
+    request = {"executor": "test", "confirm_network": True}
+    failure = client.post(url, json=request)
+    assert _events(failure.text)[-1]["status"] == "pending"
+    detail_url = f"/api/transcripts/{tx_id}"
+    detail = client.get(detail_url).json()
+    assert detail["transcribeState"] == "pending"
+    assert "没有识别到" in detail["transcribePendingReason"]
+
+    reader.text = "画面字幕可检索"
+    success = _events(client.post(url, json=request).text)
+    assert any(event["type"] == "progress" for event in success)
+    assert success[-1]["status"] == "ok"
+    detail = client.get(detail_url).json()
+    assert detail["frameSubtitleLowConfidence"] is True
+    assert detail["transcribeState"] == "done"
+    assert json.loads(detail["rawText"])["segments"] == [
+        {"start": 1, "end": 2, "text": "画面字幕可检索"},
+    ]
+    folder = _STORE.get_doc_dir(tx_id)
+    sidecar = json.loads((folder / "frame_subtitle.json").read_text(encoding="utf-8"))
+    assert sidecar["lines"][0]["t"] == 1 and sidecar["lines"][0]["until"] == 2
+    assert (folder / sidecar["lines"][0]["band"]).is_file()
+    assert tx_id in _search_ids("画面字幕可检索")
+    quotes_url = f"{detail_url}/frame-subtitle/quotes"
+    assert client.get(quotes_url).json() == {
+        "frameSize": [240, 160], "hasLocalFrame": True,
+        "quotes": [{"index": 0, "time": 1, "text": "画面字幕可检索"}],
+    }
+    assert client.get(f"{quotes_url}/0/band").content.startswith(b"\x89PNG")
+    assert client.get(f"{quotes_url}/1/band").status_code == 404
+
+
+@pytest.mark.parametrize(("provider", "enabled", "submits"), [
+    ("deepseek", True, False), ("dashscope", True, False),
+    ("deepseek", False, True), ("bcut", True, True), ("local", True, True),
+])
+def test_paid_asr_silence_precheck_is_opt_in(monkeypatch, tmp_path, provider, enabled, submits):
+    adapter = VideoAdapter()
+    adapter._engine_config = {"asr_silence_precheck": enabled}
+    calls = []
+
+    class Engine:
+        def run(self, path, **kwargs):
+            calls.append(path)
+            return TranscriptResult(language="zh", duration=0, segments=[], full_text="")
+
+    monkeypatch.setattr(adapter, "_resolve_asr_engine", lambda: ("test", Engine(), "", provider))
+    monkeypatch.setattr(adapter, "_almost_silent", lambda _path: True)
+    result = asyncio.run(adapter._transcribe(tmp_path / "sample.mp3"))
+    assert bool(calls) is submits
+    assert bool("已跳过付费" in result["pending_reason"]) is not submits
+
+
+def test_silence_detection_does_not_treat_quiet_sound_as_silence(tmp_path):
+    if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg and ffprobe are required for the audio fixture")
+    silence = tmp_path / "silence.wav"
+    tone = tmp_path / "quiet.wav"
+    for waveform, output in (
+        ("anullsrc=r=16000:cl=mono", silence),
+        ("sine=frequency=500:sample_rate=16000,volume=-20dB", tone),
+    ):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", waveform, "-t", "5",
+                        str(output)], check=True, timeout=15)
+    assert VideoAdapter._almost_silent(silence)
+    assert not VideoAdapter._almost_silent(tone)

@@ -93,6 +93,22 @@ describe('useStartTranscription', () => {
     expect(useStore.getState().docs.find(d => d.id === DOC_ID)?.transcribeState).toBe('pending')
   })
 
+  it('后端返回待转录时显示原因且不按完成处理', async () => {
+    const reason = '未识别到语音'
+    retranscribeMock.mockResolvedValue({ status: 'pending', reason })
+    const onProducts = vi.fn()
+    const onError = vi.fn()
+    const { result } = renderHook(() => useStartTranscription())
+    await act(async () => { await result.current.start(DOC_ID, { onProducts, onError }) })
+
+    expect(useStore.getState().docs.find(d => d.id === DOC_ID)).toMatchObject({
+      transcribeState: 'pending', transcribePendingReason: reason,
+    })
+    expect(getTranscriptMock).not.toHaveBeenCalled()
+    expect(onProducts).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('onProducts 拿到的是同一个 docId（面板据此重载笔记产物）', async () => {
     retranscribeMock.mockResolvedValue({ status: 'done', engine: 'bcut' })
     getTranscriptMock.mockResolvedValue({ rawText: 'x' })

@@ -2,6 +2,7 @@
  * transcripts 域 — 文档查询 / CRUD / 重新转录。
  */
 import { apiFetch, BASE, type DocEntry, type FolderEntry, type TranscriptFull } from './core'
+import { parseSSEStream } from './sse'
 
 export async function listTranscripts(params?: {
   q?: string; sourceType?: string; tag?: string; folderId?: string
@@ -177,7 +178,41 @@ export async function batchTranscripts(payload: {
 
 // -- retranscribe --
 
-export async function retranscribe(transcriptId: string, signal?: AbortSignal): Promise<{ status: string; engine: string } | { error: string }> {
+export async function retranscribe(transcriptId: string, signal?: AbortSignal): Promise<
+  { status: 'ok'; engine: string } | { status: 'pending'; reason: string } | { error: string }
+> {
   const r = await apiFetch(`${BASE}/transcripts/${transcriptId}/retranscribe`, { method: 'POST', signal })
   return r.json()
+}
+
+export async function importVideoSubtitles(docId: string, file: File): Promise<void> {
+  const body = new FormData()
+  body.append('file', file)
+  const response = await apiFetch(`${BASE}/transcripts/${docId}/subtitles`, { method: 'POST', body })
+  const result = await response.json()
+  if (result.status !== 'ok') throw new Error(result.message || result.error || '字幕导入失败')
+}
+
+export async function recognizeFrameSubtitles(
+  docId: string, executor: string, confirmNetwork: boolean, signal: AbortSignal,
+  onProgress: (message: string) => void,
+): Promise<{ status: 'ok'; engine: string; lowConfidence?: boolean } | { status: 'pending'; reason: string }> {
+  try {
+    const response = await apiFetch(`${BASE}/transcripts/${docId}/frame-subtitle`, {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ executor, confirm_network: confirmNetwork }),
+    })
+    const reader = response.body?.getReader()
+    if (!reader) throw new Error('无法读取字幕识别进度')
+    let result: { status: 'ok'; engine: string; lowConfidence?: boolean } | { status: 'pending'; reason: string } | undefined
+    await parseSSEStream(reader, event => {
+      if (event.type === 'progress') onProgress(event.message)
+      if (event.type === 'done') result = event
+    })
+    if (result) return result
+    throw new Error('画面字幕识别连接已结束，请刷新文档查看结果')
+  } catch (error) {
+    if (signal.aborted) throw new DOMException('操作已取消', 'AbortError')
+    throw error
+  }
 }

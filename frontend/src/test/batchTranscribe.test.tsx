@@ -95,6 +95,25 @@ describe('useBatchTranscribe', () => {
     expect(result.current.phase).toBe('done')
   })
 
+  it('仍待转录的条目保留原因并继续处理后续项', async () => {
+    const reason = '视频没有音轨'
+    retranscribeMock
+      .mockResolvedValueOnce({ status: 'pending', reason })
+      .mockResolvedValueOnce({ status: 'ok', engine: 'bcut' })
+    getTranscriptMock.mockResolvedValue({ rawText: '正文', transcribeState: 'done' })
+
+    const { result } = renderHook(() => useBatchTranscribe())
+    act(() => { result.current.open(targets) })
+    await act(async () => { await result.current.confirm() })
+
+    expect(result.current.items?.map(item => item.status)).toEqual(['pending', 'done'])
+    expect(result.current.items?.[0]?.message).toBe(reason)
+    expect(useStore.getState().docs.find(d => d.id === A.id)).toMatchObject({
+      transcribeState: 'pending', transcribePendingReason: reason,
+    })
+    expect(getTranscriptMock).toHaveBeenCalledTimes(1)
+  })
+
   it('串行：同一时刻只有一个请求在跑', async () => {
     let running = 0
     let peak = 0

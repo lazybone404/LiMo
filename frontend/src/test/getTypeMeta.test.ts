@@ -88,7 +88,7 @@ describe('getTypeMeta — 既有类型零回归', () => {
  *  ⚠️ 这**不是**真相源，只是「我以为的后端值」——下方第一条用例会打开后端源码
  *  逐键比对，两边一旦漂移就红（模式 #54：同源关系是搜索题，不是记忆题）。 */
 const EXPECTED_BACKEND_FORMATS: Record<string, string[]> = {
-  video: ['toc', 'link', 'screenshot', 'summary', 'chart', 'followup'],
+  video: ['toc', 'link', 'screenshot', 'screenshot_card', 'summary', 'chart', 'followup'],
   audio: ['toc', 'summary', 'formulas', 'followup'],
   webpage: ['toc', 'summary', 'formulas', 'chart', 'followup'],
   pdf: ['toc', 'formulas', 'references', 'summary', 'images', 'chart', 'followup'],

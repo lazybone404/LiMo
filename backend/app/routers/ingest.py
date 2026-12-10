@@ -7,28 +7,56 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
+import os
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Request, UploadFile, File, Form, Depends
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse, FileResponse, Response
 from pydantic import BaseModel
 
 from app.core.types import (
     AdapterOutput, InputType, PipelineInput, ProgressEvent, RawMetadata, RawTranscript,
 )
+from app.core.atomic_io import atomic_write_text
 from app.core.registry import AdapterRegistry
 from app.core.dependencies import get_store, get_config, get_guard, get_query_service
 from app.core.errors import AppError
 from app.core.resource_id import is_valid_resource_id
+from app.core.origin import ensure_trusted_request
 from app.core.config import build_engine_models
 from app.core.disconnect import disconnect_watcher
 from app.core import logging as log
 from app.core.search import update_index
 from app.storage.store import DuplicateSourceURL, rewrite_asset_urls, TRASH_RETENTION_DAYS
+from app.llm.errors import CancelledError
+from app.services.frame_subtitle import detect_windows, media_info, select_frames, window_metadata
+from app.services.frame_subtitle_ocr import subtitle_readers
 
 router = APIRouter()
+
+_TRANSCRIBE_META = "transcribe-meta.json"
+
+
+def _read_pending_reason(doc_dir: Path | None) -> str | None:
+    if doc_dir is None:
+        return None
+    try:
+        data = json.loads((doc_dir / _TRANSCRIBE_META).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        log.warning("待转录原因读取失败", error=str(exc))
+        return None
+    reason = data.get("reason") if isinstance(data, dict) else None
+    return reason if isinstance(reason, str) else None
+
+
+def _write_pending_reason(doc_dir: Path, reason: str) -> None:
+    atomic_write_text(doc_dir / _TRANSCRIBE_META, json.dumps({"reason": reason}, ensure_ascii=False))
 
 # 上传文件最大 2GB（适应大视频文件）
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
@@ -84,12 +112,24 @@ async def list_transcripts(request: Request, svc=Depends(get_query_service), q: 
 
 
 @router.get("/transcripts/{tx_id}")
-async def get_transcript(tx_id: str, request: Request, svc=Depends(get_query_service)) -> dict[str, Any]:
+async def get_transcript(tx_id: str, request: Request, svc=Depends(get_query_service),
+                         store=Depends(get_store)) -> dict[str, Any]:
     """获取单个 RawTranscript 完整内容（含 rawText）"""
     res = svc.get_resource(tx_id)
     # `assets/xxx` → 绝对 API URL 是 **HTTP 层**的职责：CLI 拿绝对 URL 没有意义，
     # 把改写放进 service 等于强迫所有消费方接受 HTTP 的表示法。
     res["rawText"] = rewrite_asset_urls(res["rawText"], tx_id)
+    if res.get("transcribeState") == "pending":
+        if reason := _read_pending_reason(store.get_doc_dir(tx_id)):
+            res["transcribePendingReason"] = reason
+    elif res.get("engine") == "frame_subtitle":
+        doc_dir = store.get_doc_dir(tx_id)
+        if doc_dir:
+            try:
+                sidecar = json.loads((doc_dir / "frame_subtitle.json").read_text(encoding="utf-8"))
+                res["frameSubtitleLowConfidence"] = bool(sidecar.get("low_confidence"))
+            except (OSError, ValueError):
+                pass
     return res
 
 
@@ -436,6 +476,7 @@ def _build_engine_config(config: dict, media_dir: str) -> dict:
     return {
         "engine_bindings": config.get("engine_bindings", {}),
         "engine_models": build_engine_models(config),
+        "asr_silence_precheck": bool(config.get("asr_silence_precheck")),
         "engine_providers": config.get("engine_providers", []),
         "media_dir": media_dir,
     }
@@ -570,6 +611,10 @@ def _build_pending_output(adapter, inp: PipelineInput, tx_id: str) -> AdapterOut
     """
     probe_fn = getattr(adapter, "probe", None)
     meta = (probe_fn(inp) if probe_fn else None) or {}
+    reason = None
+    probe_reason = getattr(adapter, "pending_reason", None)
+    if inp.file_path and probe_reason:
+        reason = probe_reason(Path(inp.file_path))
     return AdapterOutput(
         raw_text=_pending_placeholder(tx_id),
         # 三个值都做 `or` 兜底：探测失败时传 `None` 进 index 会变成 `null`，
@@ -580,6 +625,7 @@ def _build_pending_output(adapter, inp: PipelineInput, tx_id: str) -> AdapterOut
             cover_url=meta.get("cover_url") or "",
         ),
         engine="pending",
+        pending_reason=reason,
     )
 
 
@@ -587,7 +633,7 @@ async def _run_adapter(adapter, inp: PipelineInput, *, probe_only: bool, engine_
                        on_progress=None) -> tuple[AdapterOutput, str | None]:
     """跑适配器；收纳模式改为「只探测」。
 
-    返回 `(output, 预生成的 tx_id)` —— `tx_id` 非 None 时调用方要把它传给
+    返回 `(output, 预生成的 tx_id)` —— 收纳或转录未产出正文时预生成 ID，调用方要把它传给
     `_persist_ingest_result`（占位正文里的 hash 已经用了它，换了就对不上）。
 
     ⚠️ **`adapt()` 的两个调用点必须共用这一份**：非流式 `ingest` 与 SSE 的
@@ -601,8 +647,12 @@ async def _run_adapter(adapter, inp: PipelineInput, *, probe_only: bool, engine_
     if probe_only:
         tx_id = f"tr_{uuid.uuid4().hex[:12]}"
         return await asyncio.to_thread(_build_pending_output, adapter, inp, tx_id), tx_id
-    return await adapter.adapt(inp, on_progress=on_progress,
-                               engine_config=engine_cfg), None
+    output = await adapter.adapt(inp, on_progress=on_progress, engine_config=engine_cfg)
+    if getattr(output, "pending_reason", None):
+        tx_id = f"tr_{uuid.uuid4().hex[:12]}"
+        output.raw_text = _pending_placeholder(tx_id)
+        return output, tx_id
+    return output, None
 
 
 async def _persist_ingest_result(
@@ -629,9 +679,8 @@ async def _persist_ingest_result(
             "message": f"内容与已有《{existing_hash.get('title', '')}》完全相同",
         }
 
-    # 收纳模式的唯一信号：`_run_adapter` 只在 probe_only 时才预生成 tx_id。
-    # ⚠️ 必须在下面那行兜底**之前**取 —— 兜底之后它永远非 None，判据恒真。
-    probe_only = tx_id is not None
+    pending = tx_id is not None
+    pending_reason = getattr(output, "pending_reason", None)
     tx_id = tx_id or f"tr_{uuid.uuid4().hex[:12]}"
 
     # 提前计算标题（图片持久化需要 doc_dir）
@@ -683,10 +732,12 @@ async def _persist_ingest_result(
         source_url=inp.url,
         source_file_name=Path(inp.file_path).name if inp.file_path else None,
         source_file_path=inp.file_path,
-        transcribe_state="pending" if probe_only else "done",
+        transcribe_state="pending" if pending else "done",
     )
 
     try:
+        if pending_reason:
+            _write_pending_reason(doc_dir, pending_reason)
         saved = store.save_transcript(tx)
     except DuplicateSourceURL as e:
         store.discard_pending_doc(tx_id)
@@ -729,6 +780,7 @@ async def _persist_ingest_result(
         # ⚠️ 刻意**不动 `status`**：上面两个调用点靠 `status == "done"` 判要不要写
         # 全文索引（`_index_if_persisted`），把收纳改成 `"stored"` = 这篇文档搜不到。
         "transcribeState": tx.transcribe_state,
+        **({"transcribePendingReason": pending_reason} if pending_reason else {}),
     }
 
 def _adapter_to_source_type(name: str, file_path: str = "") -> str:
@@ -1142,6 +1194,18 @@ async def retranscribe(tx_id: str, request: Request, store=Depends(get_store), c
                 log.exception("Re-transcribe failed", error=str(e)[:200])
                 raise AppError("RETX_FAILED", f"重新转录失败: {str(e)[:200]}") from e
 
+        if pending_reason := getattr(output, "pending_reason", None):
+            shutil.rmtree(media_dir, ignore_errors=True)
+            current = store.get_transcript(tx_id)
+            if current is None:
+                raise AppError("RETX_NOT_FOUND", "文档不存在", recoverable=False)
+            if current.get("transcribeState") == "pending":
+                doc_dir = store.get_doc_dir(tx_id)
+                if doc_dir is None:
+                    raise AppError("RETX_NOT_FOUND", "文档不存在", recoverable=False)
+                _write_pending_reason(doc_dir, pending_reason)
+            return {"status": "pending", "reason": pending_reason}
+
         # 持久化引擎提取的图片，重写 rawText 中的路径
         doc_dir = store.get_doc_dir(tx_id)
         output.raw_text = _persist_media_images(output.raw_text, media_dir, doc_dir)
@@ -1165,14 +1229,6 @@ async def retranscribe(tx_id: str, request: Request, store=Depends(get_store), c
                 f"重新转录失败: {output.engine or '所有引擎'} 返回空结果。旧内容已保留。",
                 recoverable=True,
             )
-        tx["rawText"] = output.raw_text
-        tx["engine"] = output.engine
-        tx["contentHash"] = hashlib.sha256(output.raw_text.encode()).hexdigest()
-        # ⚠️ **必须显式写**：`save_transcript_full` 有「调用方没带这个字段就沿用旧值」
-        # 的守护（`store.py` 第六个守护），而这里的 `tx` 是从 `get_transcript` 读出来的、
-        # 旧值就是 `"pending"`。不写这一行 = 正文已经换成真正文、界面永远显示「待转录」，
-        # 而这条路径上**没有任何一处会报错**。这是本步最容易漏的一行。
-        tx["transcribeState"] = "done"
         metadata = tx.get("metadata", {})
         if output.metadata.pages:
             metadata["pages"] = output.metadata.pages
@@ -1182,26 +1238,293 @@ async def retranscribe(tx_id: str, request: Request, store=Depends(get_store), c
             metadata["duration"] = output.metadata.duration
         tx["metadata"] = metadata
 
-        # 写回（同 id 覆盖文件，更新索引中的条目）
-        # ⚠️ 返回值必须查（P1-06）：重新转录已经花掉时间与额度，写盘失败却回 ok =
-        # 用户看到「转录完成」而 rawText 仍是旧的，刷新即回退，且**无从解释**。
-        # 与上面 RETX_EMPTY 同一处置（失败显式化，不静默降级）。
-        if not store.save_transcript_full(tx):
+        try:
+            # SRT 可能在 ASR 运行期间通过另一条请求补齐。保留用户上传的正文。
+            if tx.get("transcribeState") == "pending":
+                current = store.get_transcript(tx_id)
+                if current and current.get("transcribeState") == "done" and current.get("engine") == "manual_srt":
+                    return {"status": "ok", "id": tx_id, "engine": "manual_srt"}
+            return _save_transcription(request, store, tx, output.raw_text, output.engine)
+        except Exception:
             shutil.rmtree(media_dir, ignore_errors=True)
-            raise AppError(
-                "RETX_SAVE_FAILED",
-                f"重新转录已成功（{output.engine}），但保存失败：文档目录不存在。旧内容已保留。",
-                recoverable=False,
-            )
-        _index_for_search(request, tx_id)
+            raise
 
-        log.info("重新转录完成", title=tx.get("title", tx_id)[:40],
-                 engine=output.engine, chars=len(output.raw_text))
-        return {
-            "status": "ok",
-            "id": tx_id,
-            "engine": output.engine,
-        }
+
+def _save_transcription(request: Request, store, tx: dict, raw_text: str, engine: str) -> dict:
+    tx_id = tx["id"]
+    tx["rawText"] = raw_text
+    tx["engine"] = engine
+    tx["contentHash"] = hashlib.sha256(raw_text.encode()).hexdigest()
+    tx["transcribeState"] = "done"
+    if not store.save_transcript_full(tx):
+        raise AppError("RETX_SAVE_FAILED", "未能保存转录结果：文档目录不存在。",
+                       recoverable=False)
+    _index_for_search(request, tx_id)
+    log.info("转录完成", title=tx.get("title", tx_id)[:40], engine=engine, chars=len(raw_text))
+    return {"status": "ok", "id": tx_id, "engine": engine}
+
+
+@router.post("/transcripts/{tx_id}/subtitles")
+async def import_subtitles(tx_id: str, request: Request, file: UploadFile = File(...),
+                           store=Depends(get_store), guard=Depends(get_guard)) -> dict:
+    """用用户提供的 SRT 填充一篇待转录的视频。"""
+    max_bytes = 2 * 1024 * 1024
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise AppError("SRT_TOO_LARGE", "字幕文件不能超过 2 MB。", recoverable=True)
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise AppError("SRT_ENCODING", "请将 SRT 保存为 UTF-8 编码后重试。",
+                       recoverable=True) from exc
+
+    from app.adapters.ytdlp_subtitle import parse_timed_text
+    segments = parse_timed_text(text)
+    if not segments:
+        raise AppError("SRT_EMPTY", "没有读到有效字幕，请检查 SRT 文件。",
+                       recoverable=True)
+    raw_text = json.dumps({
+        "segments": segments,
+        "language": "unknown",
+        "duration": max(segment["end"] for segment in segments),
+        "full_text": "\n".join(segment["text"] for segment in segments),
+        "engine_used": "manual_srt",
+    }, ensure_ascii=False)
+    async with guard.local_semaphore:
+        tx = store.get_transcript(tx_id)
+        if tx is None:
+            raise AppError("RETX_NOT_FOUND", "文档不存在", recoverable=False)
+        if tx.get("sourceType") != "video" or tx.get("transcribeState") != "pending":
+            raise AppError("SRT_NOT_PENDING", "只能给待转录的视频导入字幕。",
+                           recoverable=True)
+        return _save_transcription(request, store, tx, raw_text, "manual_srt")
+
+
+class FrameSubtitleRequest(BaseModel):
+    executor: str
+    confirm_network: bool = False
+
+
+def _frame_event(event_type: str, **payload) -> str:
+    return f"data: {json.dumps({'type': event_type, **payload}, ensure_ascii=False)}\n\n"
+
+
+async def _read_frame_batch(reader, batch, work: Path, cancel: asyncio.Event):
+    reading = asyncio.create_task(reader.read(batch, work, cancel))
+    cancellation = asyncio.create_task(cancel.wait())
+    try:
+        await asyncio.wait((reading, cancellation), return_when=asyncio.FIRST_COMPLETED)
+        if cancel.is_set():
+            raise CancelledError("操作已取消")
+        return reading.result()
+    finally:
+        cancellation.cancel()
+        if not reading.done():
+            reading.cancel()
+        await asyncio.gather(reading, cancellation, return_exceptions=True)
+
+
+@router.post("/transcripts/{tx_id}/frame-subtitle")
+async def frame_subtitle(tx_id: str, data: FrameSubtitleRequest, request: Request,
+                         store=Depends(get_store), config=Depends(get_config), guard=Depends(get_guard)):
+    """对待转录视频显式运行画面字幕识别，沿用 SSE 与转录写回。"""
+    ensure_trusted_request(request)
+    tx = store.get_transcript(tx_id)
+    if not tx or tx.get("sourceType") != "video" or tx.get("transcribeState") != "pending":
+        raise AppError("FRAME_NOT_PENDING", "只能识别待转录视频的画面字幕。", status_code=409)
+    reader = next((item for item in subtitle_readers(config) if item.id == data.executor), None)
+    if reader is None:
+        raise AppError("FRAME_NO_READER", "识别模型已变更或不可用，请重新选择后开始。也可以手动导入 SRT。", status_code=400)
+    if reader.network and not data.confirm_network:
+        raise AppError("FRAME_CONFIRM_NETWORK", "请确认发送字幕画面并按服务商规则计费。", status_code=400)
+
+    async def events():
+        cancel = asyncio.Event()
+        finished = False
+        try:
+            async with guard.local_semaphore, disconnect_watcher(request, cancel):
+                with tempfile.TemporaryDirectory(prefix="limo-frame-", ignore_cleanup_errors=True) as temp:
+                    work = Path(temp)
+                    file_path = tx.get("sourceFilePath")
+                    video = Path(file_path) if file_path else None
+                    if video is None or not video.is_file():
+                        url = tx.get("sourceUrl")
+                        if not url:
+                            raise ValueError("源视频不在本机，请重新导入视频或手动导入 SRT。")
+                        inp = PipelineInput(type=InputType.URL, url=url)
+                        adapter = AdapterRegistry.route(inp)
+                        if not adapter or adapter.name != "video":
+                            raise ValueError("当前来源无法下载画面，请手动导入 SRT。")
+                        _inject_cookies(adapter, inp, config)
+                        yield _frame_event("progress", message="正在下载视频画面…", percent=5)
+                        video, _ = await asyncio.to_thread(
+                            adapter._download, url, getattr(adapter, "cookies", ""),
+                            picture=True, work_dir=work, cancel_event=cancel,
+                        )
+                    yield _frame_event("progress", message="正在定位字幕区域…", percent=10)
+                    duration, width, height = await asyncio.to_thread(media_info, video)
+                    windows = await asyncio.to_thread(detect_windows, video, duration, width, height, cancel)
+                    lines = []
+                    bands = work / "bands"
+                    bands.mkdir()
+                    for i, window in enumerate(windows, 1):
+                        crops = await asyncio.to_thread(
+                            lambda: list(select_frames(video, window, width, height, cancel)))
+                        for start in range(0, len(crops), reader.batch):
+                            if cancel.is_set():
+                                raise CancelledError()
+                            yield _frame_event(
+                                "progress",
+                                message=f"正在识别画面文字（第 {i}/{len(windows)} 段，"
+                                        f"第 {start // reader.batch + 1}/{(len(crops) + reader.batch - 1) // reader.batch} 批）",
+                                percent=15 + round(80 * (i - 1 + start / len(crops)) / len(windows)),
+                            )
+                            batch = crops[start:start + reader.batch]
+                            results = await _read_frame_batch(reader, batch, work, cancel)
+                            for crop, (text, confidence) in zip(batch, results):
+                                if not text.strip():
+                                    continue
+                                low = crop.low_confidence or (confidence is not None and confidence < 0.5)
+                                if (lines and text == lines[-1]["text"]
+                                        and abs(crop.start - lines[-1]["end"]) <= 0.25):
+                                    lines[-1]["end"] = crop.end
+                                    lines[-1]["low_confidence"] &= low
+                                    continue
+                                name = f"{len(lines):05d}.png"
+                                crop.image.save(bands / name)
+                                lines.append({"start": crop.start, "end": crop.end, "text": text,
+                                              "confidence": confidence, "low_confidence": low,
+                                              "band": f"bands/{name}"})
+                    if cancel.is_set():
+                        raise CancelledError()
+                    if not lines:
+                        raise ValueError("没有识别到画面字幕，可以手动导入 SRT。")
+                    if all(line["confidence"] is not None and line["confidence"] < 0.5 for line in lines):
+                        raise ValueError("识别结果置信度过低，可以手动导入 SRT。")
+                    current = store.get_transcript(tx_id)
+                    doc_dir = store.get_doc_dir(tx_id)
+                    if not current or not doc_dir or current.get("transcribeState") != "pending":
+                        raise ValueError("待转录状态已改变，请刷新文档。")
+                    warning = any(line["low_confidence"] for line in lines)
+                    sidecar_lines = [
+                        {**{k: value for k, value in line.items() if k not in {"start", "end"}},
+                         "t": line["start"], "until": line["end"]}
+                        for line in lines
+                    ]
+                    sidecar = {
+                        "video": tx.get("sourceUrl") or tx.get("sourceFileName") or video.name,
+                        "source": "frame_subtitle", "engine": reader.label, "windows": window_metadata(windows),
+                        "frame_size": [width, height],
+                        "low_confidence": warning, "lines": sidecar_lines,
+                    }
+                    # 正文只保存带时间轴的字幕，来源、区域与置信度随旁路文件。
+                    raw = json.dumps({
+                        "segments": [{k: line[k] for k in ("start", "end", "text")} for line in lines],
+                        "full_text": "\n".join(line["text"] for line in lines),
+                        "language": "unknown", "duration": duration, "engine_used": "frame_subtitle",
+                    }, ensure_ascii=False)
+                    shutil.copytree(bands, doc_dir / "bands", dirs_exist_ok=True)
+                    atomic_write_text(doc_dir / "frame_subtitle.json", json.dumps(sidecar, ensure_ascii=False))
+                    result = _save_transcription(request, store, current, raw, "frame_subtitle")
+                    finished = True
+                    yield _frame_event("done", **result, lowConfidence=warning)
+        except CancelledError:
+            pass
+        except Exception as exc:
+            current = store.get_transcript(tx_id)
+            doc_dir = store.get_doc_dir(tx_id)
+            reason = f"画面字幕未完成：{str(exc)[:150]}"
+            if cancel.is_set():
+                reason = "画面字幕识别已取消，可稍后重试。"
+            if current and doc_dir and current.get("transcribeState") == "pending":
+                _write_pending_reason(doc_dir, reason)
+            finished = True
+            yield _frame_event("done", status="pending", reason=reason)
+        finally:
+            cancel.set()
+            if not finished:
+                current = store.get_transcript(tx_id)
+                doc_dir = store.get_doc_dir(tx_id)
+                if current and doc_dir and current.get("transcribeState") == "pending":
+                    _write_pending_reason(doc_dir, "画面字幕识别已取消，可稍后重试。")
+            if reader.vision:
+                await reader.vision.aclose()
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _frame_quote_source(store, tx_id: str):
+    _validate_tx_id(tx_id)
+    tx = store.get_transcript(tx_id)
+    root = store.get_doc_dir(tx_id)
+    if not tx or root is None or tx.get("engine") != "frame_subtitle":
+        raise AppError("FRAME_QUOTE_UNAVAILABLE", "这篇文档没有可用的画面字幕卡素材。", status_code=404, recoverable=False)
+    try:
+        meta = json.loads((root / "frame_subtitle.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise AppError("FRAME_QUOTE_UNAVAILABLE", "找不到画面字幕素材。", status_code=404, recoverable=False) from exc
+    return tx, root, meta
+
+
+@router.get("/transcripts/{tx_id}/frame-subtitle/quotes")
+def get_frame_quotes(tx_id: str, store=Depends(get_store)):
+    tx, _, meta = _frame_quote_source(store, tx_id)
+    source = Path(tx["sourceFilePath"]) if tx.get("sourceFilePath") else None
+    local_frame = source is not None and source.is_file()
+    size = meta.get("frame_size")
+    if not size and local_frame:
+        try:
+            _, width, height = media_info(source)
+            size = [width, height]
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
+            pass
+    return {
+        "frameSize": size,
+        "hasLocalFrame": local_frame,
+        "quotes": [{"index": i, "time": line.get("t", line.get("start", 0)), "text": line["text"]}
+                   for i, line in enumerate(meta["lines"])],
+    }
+
+
+@router.get("/transcripts/{tx_id}/frame-subtitle/quotes/{index}/{kind}")
+def get_frame_quote_image(tx_id: str, index: int, kind: str, store=Depends(get_store)):
+    tx, root, meta = _frame_quote_source(store, tx_id)
+    if not 0 <= index < len(meta["lines"]) or kind not in {"band", "frame"}:
+        raise AppError("FRAME_QUOTE_UNAVAILABLE", "找不到该字幕卡素材。", status_code=404, recoverable=False)
+    if kind == "band":
+        path = (root / "bands" / f"{index:05d}.png").resolve()
+        if path.is_relative_to(root.resolve() / "bands") and path.is_file():
+            return FileResponse(path, media_type="image/png")
+    else:
+        source = Path(tx["sourceFilePath"]) if tx.get("sourceFilePath") else None
+        if source is not None and source.is_file():
+            line = meta["lines"][index]
+            at = float(line.get("t", line.get("start", 0)))
+            # 在字幕段内取帧，尽量避开开始的切换帧。
+            until = float(line.get("until", line.get("end", at)))
+            at += min(0.75, max(0, (until - at) / 2))
+            band = next((window for window in meta.get("windows", [])
+                         if window["start"] <= at < window["end"]), None)
+            filters = ["scale=1080:1080:force_original_aspect_ratio=decrease"]
+            if band:
+                top = band["top"]
+                below = 1 - band["bottom"]
+                if max(top, below) > 0.1:
+                    kept = f"trunc(ih*{max(top, below):.5f}/2)*2"
+                    filters.insert(0, f"crop=iw:{kept}:0:{'0' if top >= below else 'ih-' + kept}")
+            try:
+                result = subprocess.run([
+                    "ffmpeg", "-nostdin", "-v", "error", "-ss", str(at), "-i", str(source),
+                    "-frames:v", "1", "-vf", ",".join(filters),
+                    "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+                ], check=True, capture_output=True, timeout=15,
+                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                if result.stdout:
+                    return Response(result.stdout, media_type="image/jpeg")
+            except (OSError, subprocess.SubprocessError):
+                pass
+    raise AppError("FRAME_QUOTE_UNAVAILABLE", "找不到该字幕卡素材。", status_code=404, recoverable=False)
 
 
 @router.post("/ingest/stream")

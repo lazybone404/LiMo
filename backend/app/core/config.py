@@ -221,6 +221,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "fetch": {"proxy": "", "proxy_bypass": list(DEFAULT_BYPASS_SUFFIXES)},
     "auth": {"bilibili": "", "youtube": "", "douyin": ""},
     "cloud": {"alibaba": "", "dashscope": ""},
+    "asr_silence_precheck": False,
     # 引擎厂商（内置 + 用户自定义）
     "engine_providers": [
         {"id": "dashscope", "name": "阿里云 DashScope", "type": "cloud", "base_url": "https://dashscope.aliyuncs.com", "api_key": "", "capabilities": ["asr", "ocr"],
@@ -764,4 +765,17 @@ def build_engine_models(config: dict) -> list[dict]:
                 models.append({"id": mid, "provider_id": prov["id"],
                                "model_name": bm["model_name"], "category": bm["category"]})
                 existing.add(key)
+    from app.core.registry import EngineRegistry
+
+    names = {(m["category"], m["model_name"]) for m in models}
+    # 云端调度器通过厂商模型条目暴露，插件和本地引擎沿用注册表 ID。
+    dispatchers = {("ocr", "dashscope-ocr"), ("asr", "dashscope-asr"), ("asr", "bcut-asr")}
+    for cat, engines in EngineRegistry._stores.items():
+        if cat not in ENGINE_CATEGORIES:
+            continue
+        for name in engines:
+            if (cat, name) in names or (cat, name) in dispatchers:
+                continue
+            mid = int(_hashlib.md5(f"engine:reg:{cat}:{name}".encode()).hexdigest()[:8], 16)
+            models.append({"id": mid, "provider_id": "__registry__", "model_name": name, "category": cat})
     return models

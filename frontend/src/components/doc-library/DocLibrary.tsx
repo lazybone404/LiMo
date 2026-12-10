@@ -273,6 +273,11 @@ export function DocLibrary() {
    * 待转录」与「什么时候把对话框挂出来」。
    */
   const batchTranscribe = useBatchTranscribe()
+  const frameReaders = useStore(s => s.capabilities?.frameSubtitle)
+  const batchFrameReader = batchTranscribe.items?.length && batchTranscribe.items.every(item =>
+    docs.some(doc => doc.id === item.id && doc.sourceType === 'video' && doc.transcribeState === 'pending'))
+    ? frameReaders?.find(reader => reader.id === localStorage.getItem('limo-frame-subtitle-reader')) ?? frameReaders?.[0]
+    : undefined
   /** 批量生成。队列同样自己持状态，见下方 `generateSelected`。 */
   const batchGenerate = useBatchGenerate()
   /**
@@ -2098,6 +2103,8 @@ export function DocLibrary() {
           items={batchTranscribe.items}
           phase={batchTranscribe.phase}
           onConfirm={() => void batchTranscribe.confirm()}
+          frameReader={batchFrameReader}
+          onConfirmFrame={batchFrameReader ? () => void batchTranscribe.confirm(batchFrameReader) : undefined}
           onCancel={batchTranscribe.cancel}
           onClose={batchTranscribe.reset}
           onBackground={batchTranscribe.sendToBackground}

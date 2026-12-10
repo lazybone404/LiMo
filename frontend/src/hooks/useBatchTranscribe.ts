@@ -25,15 +25,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useStore } from '../store'
 import { getErrorMessage } from '../api/client'
-import { retranscribe } from '../api/transcripts'
+import { recognizeFrameSubtitles, retranscribe } from '../api/transcripts'
+import type { FrameSubtitleReader } from '../api/core'
 import { registerAbort } from '../api/taskManager'
-import { applyTranscriptionResult } from './useStartTranscription'
+import { applyPendingTranscriptionReason, applyTranscriptionResult } from './useStartTranscription'
 import { clearQueue, markQueueIdle, markQueueRunning, saveQueue } from '../lib/batch-queue'
 import { registerBatchRun, unregisterBatchRun } from '../lib/batch-runs'
 
 export type TranscribePhase = 'confirm' | 'running' | 'done'
 
-export type TranscribeStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped'
+export type TranscribeStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped' | 'pending'
 
 export interface TranscribeItem {
   id: string
@@ -46,6 +47,7 @@ export interface TranscribeItem {
 /** 单篇的终态。`aborted` 单独一个值：取消不是失败，不该计入失败数。 */
 type RunOutcome =
   | { type: 'ok' }
+  | { type: 'pending'; reason: string }
   | { type: 'error'; message: string }
   | { type: 'aborted' }
 
@@ -106,7 +108,7 @@ export function useBatchTranscribe() {
    * 被 `getErrorMessage` 报成一句用户看不懂的话，同时把「取消」计入失败数。
    */
   const runOne = useCallback(
-    (id: string, signal: AbortSignal): Promise<RunOutcome> =>
+    (id: string, signal: AbortSignal, frameReader?: FrameSubtitleReader): Promise<RunOutcome> =>
       new Promise((resolve) => {
         let settled = false
         const settle = (outcome: RunOutcome) => {
@@ -115,9 +117,17 @@ export function useBatchTranscribe() {
           resolve(outcome)
         }
         signal.addEventListener('abort', () => settle({ type: 'aborted' }))
-        retranscribe(id, signal)
-          .then(r => {
+        const request = frameReader
+          ? recognizeFrameSubtitles(id, frameReader.id, frameReader.network, signal, stage => {
+            const store = useStore.getState()
+            const key = `${id}__retranscribe`
+            const task = store.processingTasks[key]
+            if (task) store.setProcessing(key, { ...task, stage })
+          })
+          : retranscribe(id, signal)
+        request.then(r => {
             if ('error' in r) settle({ type: 'error', message: r.error })
+            else if (r.status === 'pending') settle({ type: 'pending', reason: r.reason })
             else settle({ type: 'ok' })
           })
           .catch((e: unknown) => {
@@ -129,7 +139,7 @@ export function useBatchTranscribe() {
   )
 
   /** 开始逐个转录。 */
-  const confirm = useCallback(async () => {
+  const confirm = useCallback(async (frameReader?: FrameSubtitleReader) => {
     const list = items
     if (!list || !list.length) return
     cancelledRef.current = false
@@ -139,6 +149,7 @@ export function useBatchTranscribe() {
 
     let done = 0
     let failed = 0
+    let pending = 0
     // TaskPanel 的「取消全部」通过这里停下整批；它够不到本 hook 的 cancelledRef。
     const runKey = registerBatchRun(() => {
       cancelledRef.current = true
@@ -161,7 +172,7 @@ export function useBatchTranscribe() {
 
         let outcome: RunOutcome
         try {
-          outcome = await runOne(item.id, ctrl.signal)
+          outcome = await runOne(item.id, ctrl.signal, frameReader)
         } catch (e) {
           outcome = { type: 'error', message: getErrorMessage(e) }
         } finally {
@@ -184,6 +195,12 @@ export function useBatchTranscribe() {
         }
 
         setProcessing(taskKey, null)
+        if (outcome.type === 'pending') {
+          applyPendingTranscriptionReason(item.id, outcome.reason)
+          patch(item.id, { status: 'pending', message: outcome.reason })
+          pending++
+          continue
+        }
         // 回填失败**不算这一篇转录失败**：后端已经写盘了，失败的只是「回读正文并刷新
         // 列表」这一步。报成 `failed` 会把用户引去重跑一次完整转录（几分钟 + 可能计费），
         // 而正文其实已经在那儿了。所以仍算完成，但把没做成的那一步写在行里 ——
@@ -217,7 +234,8 @@ export function useBatchTranscribe() {
       markQueueIdle('transcribe')
       const parts = [`完成 ${done} 篇`]
       if (failed > 0) parts.push(`失败 ${failed} 篇`)
-      const skipped = list.length - done - failed
+      if (pending > 0) parts.push(`待转录 ${pending} 篇`)
+      const skipped = list.length - done - failed - pending
       if (skipped > 0) parts.push(`跳过 ${skipped} 篇`)
       useStore.getState().addToast(
         `批量转录${parts.join('，')}`,

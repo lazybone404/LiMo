@@ -135,11 +135,14 @@ export function SettingsPage({ onBack, initialTab = 'model' }: {
   // 导入行为两档 —— 与 GenPanel 的导入调用点**同一份状态**（订阅；用 `useState` 读一次
   // 会让设置页改完之后已挂载的 GenPanel 仍按旧值跑，界面上完全看不出来）
   const ingestPrefs = useIngestPrefs()
+  const [silencePrecheck, setSilencePrecheck] = useState(false)
+  const [savingSilencePrecheck, setSavingSilencePrecheck] = useState(false)
   const applyPreset = useStore(s => s.applyPreset)
   const [intensity, setIntensity] = useState(getSavedIntensity())
 
   useEffect(() => {
     getConfig().then(cfg => {
+      setSilencePrecheck(Boolean(cfg.asr_silence_precheck))
       if (cfg.fetch) {
         setProxyUrl(cfg.fetch.proxy || 'http://127.0.0.1:7890')
         setProxyEnabled(!!cfg.fetch.proxy)
@@ -173,6 +176,18 @@ export function SettingsPage({ onBack, initialTab = 'model' }: {
     }).catch(err => console.error('加载配置失败:', err))
     .finally(() => setLoading(false))
   }, [])
+
+  const changeSilencePrecheck = async (checked: boolean) => {
+    setSavingSilencePrecheck(true)
+    try {
+      await updateConfig({ asr_silence_precheck: checked })
+      setSilencePrecheck(checked)
+    } catch (error) {
+      useStore.getState().addToast(getErrorMessage(error), 'error')
+    } finally {
+      setSavingSilencePrecheck(false)
+    }
+  }
 
   const handleSave = async () => {
     try {
@@ -1078,6 +1093,18 @@ export function SettingsPage({ onBack, initialTab = 'model' }: {
                       默认关闭。视频要先把整个文件拉下来再跑语音转写，耗时从几十秒到几分钟，
                       用云端引擎还会产生费用，所以默认先只收录：标题和封面照常入库，正文等你有空再说。
                       打开则与以前一样，导入完就等着看笔记。
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input type="checkbox" checked={silencePrecheck} disabled={loading || savingSilencePrecheck}
+                    onChange={event => void changeSilencePrecheck(event.target.checked)}
+                    className="mt-1 size-4 shrink-0 accent-accent" />
+                  <span>
+                    <span className="block text-[15px] font-medium">付费转录前检查静音</span>
+                    <span className="mt-1 block text-[12px] leading-relaxed text-muted">
+                      默认关闭。开启后，DashScope 和 DeepSeek 转写前先在本机检测静音。音轨几乎全程静音时保留待转录。
                     </span>
                   </span>
                 </label>

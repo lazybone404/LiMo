@@ -4,7 +4,7 @@
 手工验收覆盖（番剧 ep / 被 PO Token 拦的油管）。
 """
 from app.adapters import ytdlp_subtitle as yt
-from app.adapters.ytdlp_subtitle import _parse_json3, _parse_timed_text, _pick_track
+from app.adapters.ytdlp_subtitle import _parse_json3, parse_timed_text, _pick_track
 
 
 def test_manual_pool_before_auto_pool():
@@ -38,7 +38,7 @@ def test_parse_vtt_and_srt():
 00:00:02.500 --> 00:00:04.000
 第二句
 """
-    assert _parse_timed_text(vtt) == [
+    assert parse_timed_text(vtt) == [
         {"start": 1.0, "end": 2.5, "text": "第一句"},
         {"start": 2.5, "end": 4.0, "text": "第二句"},
     ]
@@ -46,7 +46,7 @@ def test_parse_vtt_and_srt():
 00:00:01,000 --> 00:00:02,000
 Hello
 """
-    assert _parse_timed_text(srt)[0]["text"] == "Hello"
+    assert parse_timed_text(srt)[0]["text"] == "Hello"
 
 
 def test_parse_json3():
@@ -72,7 +72,7 @@ def test_numeric_content_is_kept():
 00:00:01,000 --> 00:00:02,000
 2024
 """
-    assert _parse_timed_text(srt)[0]["text"] == "2024"
+    assert parse_timed_text(srt)[0]["text"] == "2024"
 
 
 def test_fetch_decodes_utf8_vtt(monkeypatch):

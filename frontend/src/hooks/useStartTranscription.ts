@@ -28,6 +28,7 @@ import { useCallback } from 'react'
 import { useStore } from '../store'
 import { registerAbort } from '../api/taskManager'
 import { getTranscript, retranscribe } from '../api/client'
+import { recognizeFrameSubtitles } from '../api/transcripts'
 import { useTaskRunner } from './useTaskRunner'
 
 /**
@@ -48,7 +49,17 @@ export async function applyTranscriptionResult(docId: string): Promise<void> {
   if (!tx) return
   const s = useStore.getState()
   if (s.currentDocId === docId) s.setCurrentRawText(tx.rawText)
-  s.setDocs(s.docs.map(d => (d.id === docId ? { ...d, transcribeState: 'done' as const } : d)))
+  s.setDocs(s.docs.map(d => d.id === docId
+    ? { ...d, engine: tx.engine ?? d.engine, transcribeState: tx.transcribeState ?? 'done', transcribePendingReason: tx.transcribePendingReason,
+        frameSubtitleLowConfidence: tx.frameSubtitleLowConfidence }
+    : d))
+}
+
+export function applyPendingTranscriptionReason(docId: string, reason: string): void {
+  const s = useStore.getState()
+  s.setDocs(s.docs.map(d => d.id === docId && d.transcribeState === 'pending'
+    ? { ...d, transcribePendingReason: reason }
+    : d))
 }
 
 export interface StartTranscriptionOptions {
@@ -63,6 +74,7 @@ export interface StartTranscriptionOptions {
   onError?: (msg: string) => void
   /** 成功提示文案（面板里说「重新转录完成」更准确，卡片里说「转录完成」） */
   successToast?: string
+  frameSubtitle?: { executor: string; confirmNetwork: boolean }
 }
 
 export function useStartTranscription() {
@@ -78,24 +90,46 @@ export function useStartTranscription() {
 
   const start = useCallback(
     async (docId: string, opts: StartTranscriptionOptions = {}) => {
+      const taskKey = `${docId}__retranscribe`
       await runTask({
         // key 粒度 `${docId}__${kind}`：与生成/图片处理互不覆盖，
         // 且 `useTaskRunner` 靠 key 首段做 stale 检查（UUID 不含 `__`）
-        taskKey: `${docId}__retranscribe`,
+        taskKey,
         taskInfo: { kind: 'retranscribe' },
         prepareAbort,
         onStart: opts.onStart,
-        run: (signal) => retranscribe(docId, signal),
+        run: async signal => {
+          if (!opts.frameSubtitle) return retranscribe(docId, signal)
+          const { executor, confirmNetwork } = opts.frameSubtitle
+          try {
+            return await recognizeFrameSubtitles(docId, executor, confirmNetwork, signal, message => {
+              const store = useStore.getState()
+              const task = store.processingTasks[taskKey]
+              if (task) store.setProcessing(taskKey, { ...task, stage: message })
+            })
+          } catch (error) {
+            if (signal.aborted) applyPendingTranscriptionReason(docId, '画面字幕识别已取消，可稍后重试。')
+            throw error
+          }
+        },
         onSuccessAlways: async (result) => {
           if ('error' in result) {
             // 抛出去交给 `runTask` 的 catch → `onFail`，别在这里再写一遍错误文案
             throw new Error(result.error)
           }
+          if (result.status === 'pending') {
+            applyPendingTranscriptionReason(docId, result.reason)
+            return
+          }
           // 列表回填与「用户还在看这篇吗」无关：转录可能跑几分钟，切走是常态，
           // 而 `docs` 里那条的状态在切走之后依然是真的。
           await applyTranscriptionResult(docId)
         },
-        onSuccess: async () => {
+        onSuccess: async (result) => {
+          if ('status' in result && result.status === 'pending') {
+            useStore.getState().addToast(result.reason)
+            return
+          }
           await opts.onProducts?.(docId)
           useStore.getState().addToast(opts.successToast || '转录完成')
         },

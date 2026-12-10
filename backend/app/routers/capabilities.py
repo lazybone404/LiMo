@@ -34,6 +34,7 @@ from app.storage.store import MARKDOWN_MODES, markdown_dir_has_version
 # 键集相等有模块级断言钉住（两处漂移的失效形态见 `_RELEASE_POLICY_META` 注释）。
 from app.services.vector_worker import RELEASE_POLICIES, TRIGGERS
 from app.engines.plugin_loader import enumerate_sources
+from app.services.frame_subtitle_ocr import subtitle_readers
 
 router = APIRouter()
 
@@ -296,36 +297,7 @@ _STYLE_LABELS: dict[str, str] = {
 async def capabilities(config=Depends(get_config)):
     has_dashscope = bool(config.get("cloud", {}).get("dashscope", ""))
 
-    # 从 engine_models 动态构建 engineOptions（从 config 的 builtin_models 自动注册）
-    engine_models = list(config.get("engine_models", []))
-    existing = {(m["provider_id"], m["model_name"], m["category"]) for m in engine_models}
-    seen_names = {(m["category"], m["model_name"]) for m in engine_models}  # 跨来源去重
-    import hashlib
-    # 扩展点：新增插件类别改 `core/registry.ENGINE_CATEGORIES`（加载机制本身类别无关，
-    # 分派骨架按 category 查表）
-    for prov in config.get("engine_providers", []):
-        for bm in prov.get("builtin_models", []):
-            if bm["category"] not in ENGINE_CATEGORIES:
-                continue
-            key = (prov["id"], bm["model_name"], bm["category"])
-            name_key = (bm["category"], bm["model_name"])
-            if key not in existing:
-                mid = int(hashlib.md5(f"engine:{prov['id']}:{bm['model_name']}".encode()).hexdigest()[:8], 16)
-                engine_models.append({"id": mid, "provider_id": prov["id"], "model_name": bm["model_name"], "category": bm["category"]})
-                existing.add(key)
-                seen_names.add(name_key)
-    # 同样从 EngineRegistry 自动注册不在 engine_models 中的引擎
-    for cat, store in EngineRegistry._stores.items():
-        if cat not in ENGINE_CATEGORIES:
-            continue
-        for name in store:
-            key = ("__registry__", name, cat)
-            name_key = (cat, name)
-            if key not in existing and name_key not in seen_names:
-                mid = int(hashlib.md5(f"engine:reg:{cat}:{name}".encode()).hexdigest()[:8], 16)
-                engine_models.append({"id": mid, "provider_id": "__registry__", "model_name": name, "category": cat})
-                existing.add(key)
-                seen_names.add(name_key)
+    engine_models = build_engine_models(config)
     # engine_options 完全基于内存构建，不修改全局 config
     # 先从 EngineRegistry 获取每个引擎的 capabilities
     engine_caps: dict[str, dict[str, list[str]]] = {}

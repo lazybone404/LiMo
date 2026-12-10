@@ -35,6 +35,8 @@ import { UnsavedChangesDialog } from './UnsavedChangesDialog'
 import { EmptyState } from './EmptyState'
 import { ProcessingPlaceholder } from './ProcessingPlaceholder'
 import { PendingTranscript } from './PendingTranscript'
+import { FrameQuoteCard } from './FrameQuoteCard'
+import { applyPendingTranscriptionReason } from '../../hooks/useStartTranscription'
 import { VersionSwitcher } from './VersionSwitcher'
 import { ArtifactMetaBar } from './ArtifactMetaBar'
 import { TagSuggestions } from './TagSuggestions'
@@ -635,7 +637,13 @@ export function PreviewArea() {
 
     // 预加载 rawText（已无 base64，体积小，不阻塞）
     getTranscript(capturedId).then(tx => {
-      if (tx && isSame()) setCurrentRawText(tx.rawText ?? '')
+      if (!tx || !isSame()) return
+      setCurrentRawText(tx.rawText ?? '')
+      if (tx.transcribePendingReason) applyPendingTranscriptionReason(capturedId, tx.transcribePendingReason)
+      if (tx.frameSubtitleLowConfidence) {
+        const store = useStore.getState()
+        store.setDocs(store.docs.map(doc => doc.id === capturedId ? { ...doc, frameSubtitleLowConfidence: true } : doc))
+      }
     }).catch(err => { handleLoadError('加载转录失败', err) })
     // 两个产物各一条请求（**没有的那个直接不发**），返回值汇给下面的 tab 判定。
     // 此前是「notes 一条 + polished 一条 + Promise.all 再两条」，其中
@@ -1068,7 +1076,7 @@ export function PreviewArea() {
         // 「只收纳」的文档：正文还是占位文本，先给一张卡片引导用户去转录。
         // ⚠️ 抢在下面所有分支之前 —— 占位 Markdown 本身渲染出来是**正常内容**
         // （一句「这篇文档已收纳」的引用块），不拦的话用户会以为转录已经完成了。
-        if (currentDoc?.transcribeState === 'pending') return <PendingTranscript doc={currentDoc} />
+        if (currentDoc?.transcribeState === 'pending') return <PendingTranscript key={currentDoc.id} doc={currentDoc} />
         // 文档类转录（PDF/Word等）→ 统一用 MarkdownPreview 渲染
         if (currentDoc?.sourceType && !['video', 'image', 'webpage', 'text'].includes(currentDoc.sourceType) && currentRawText) {
           let isJson = false
@@ -1081,6 +1089,12 @@ export function PreviewArea() {
           <div className="mx-auto px-10 py-8">
             {currentRawText ? (
               <>
+                {currentDoc?.frameSubtitleLowConfidence && (
+                  <p className="mb-3 text-sm text-warning">部分画面字幕的识别置信度较低，请对照视频核对。</p>
+                )}
+                {currentDoc?.engine === 'frame_subtitle' && (
+                  <FrameQuoteCard key={currentDoc.id} id={currentDoc.id} title={currentDoc.title} />
+                )}
                 <TranscriptView rawText={currentRawText} sourceType={currentDoc?.sourceType} />
                 {/* 转录质量指示 */}
                 <TranscriptQualityNote rawText={currentRawText} sourceType={currentDoc?.sourceType} />
