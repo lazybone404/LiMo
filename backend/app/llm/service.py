@@ -370,7 +370,7 @@ class LLMService:
                 if delta and getattr(delta, "reasoning_content", None):
                     if on_reasoning is not None:
                         await on_reasoning(delta.reasoning_content)
-                    continue
+                    # 同一片段可同时带思考与正文，不能丢掉其中的正文。
                 if delta and delta.content:
                     round_parts.append(delta.content)
                     yield delta.content
