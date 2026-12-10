@@ -72,8 +72,8 @@ def sync_all(version: str) -> list[str]:
 
     # 7. docs/STATUS.md — 文档版本号
     p = ROOT / "docs" / "STATUS.md"
-    n = replace_in_file(p, r'\*\*版本\*\*:\s*[^\s]+',
-                         f'**版本**: {version}', count=1)
+    n = replace_in_file(p, r'(?:\*\*版本\*\*|版本):\s*[^\s]+',
+                         f'版本: {version}', count=1)
     if n: changed.append(str(p.relative_to(ROOT)))
 
     return changed
@@ -99,7 +99,7 @@ def check_sync(version: str) -> bool:
         (ROOT / "backend" / "app" / "routers" / "capabilities.py",
          r'"version":\s*"([^"]*)"', "capabilities.py"),
         (ROOT / "docs" / "STATUS.md",
-         r'\*\*版本\*\*:\s*([^\s]+)', "STATUS.md"),
+         r'(?:\*\*版本\*\*|版本):\s*([^\s]+)', "STATUS.md"),
     ]
 
     for path, pattern, label in checks:
