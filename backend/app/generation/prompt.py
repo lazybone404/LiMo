@@ -445,9 +445,18 @@ def get_link_format() -> str:
     return "**原片跳转**: 在每个 ## 章节正文第一行插入时间戳标记 `*Content-[mm:ss]`，表示该章节对应的视频时间点。不要将标记放在标题行中，不要在目录中加此标记。"
 
 def get_screenshot_format(has_visual: bool = False) -> str:
+    verified = " 若素材含【已核对原帧】，只能使用其中列出的时间点；保留亚秒，不补其他时间点。"
     if has_visual:
-        return "**原片截图（必须执行）**: 每个 ## 章节末尾必须插入截图占位符 `*Screenshot-[mm:ss]`，时间戳从你看到的网格图左上角黄色数字中选取最相关的帧。即使某章节无明显的视觉内容，也应选取该时间段最接近的画面。"
-    return "**原片截图（必须执行）**: 每个 ## 章节末尾必须插入截图占位符 `*Screenshot-[mm:ss]`，时间戳从转写文本中该章节对应的讲话时间中选取。选择最能代表该章节内容的时刻。"
+        return "**原片截图**: 选择能帮助理解的真实画面，在对应讲解旁插入 `*Screenshot-[mm:ss]`，截图前写简短具体的说明。不要求每章出图，不把所有视频写成教程；没有画面价值则不插图。时间戳必须来自可确认的画面，不猜测时间。" + verified
+    return "**原片截图**: 在能帮助理解的讲解旁插入截图占位符 `*Screenshot-[mm:ss]`，截图前写简短具体的说明。时间戳从对应讲解或已核对原帧中选取，没有画面价值时不插图。" + verified
+
+
+def get_screenshot_card_format() -> str:
+    return ('**相关画面组合展示**: 只把共同说明同一过程、前后变化或同一主题的截图组合，'
+            '存在连续操作或前后对比时，应将相关画面组织成组，不要全部留作单图。'
+            '不要按图片数量或章节机械分组。用 <!-- limo-screenshot-group: 简短主题 --> 开始一组，'
+            '在组内写每张画面的说明及 *Screenshot-[mm:ss]，用 <!-- /limo-screenshot-group --> 结束。'
+            '每组至少两张相关画面；单张够用时保留单图。不生成独立的卡片库或分享工具说明。')
 
 def get_summary_format() -> str:
     """AI 总结 —— 唯一一个**能直接对上 `card` 节修饰符**的格式选项（2026-10-18）。
@@ -956,7 +965,7 @@ def get_images_format() -> str:
 #   · `images` —— 它的说明写的是保留 `/api/files/...` 引用，而合成产物的图是
 #     `assets/` 相对路径（合成时已复制并改写），路径形态对不上
 AVAILABLE_OPTIONS = {
-    "video": ["toc", "link", "screenshot", "summary", "chart", "followup"],
+    "video": ["toc", "link", "screenshot", "screenshot_card", "summary", "chart", "followup"],
     "audio": ["toc", "summary", "formulas", "followup"],
     "webpage": ["toc", "summary", "formulas", "chart", "followup"],
     "pdf": ["toc", "formulas", "references", "summary", "images", "chart", "followup"],
@@ -973,6 +982,7 @@ _ALL_FORMAT_FNS = {
     "toc": get_toc_format,
     "link": get_link_format,
     "screenshot": get_screenshot_format,
+    "screenshot_card": get_screenshot_card_format,
     "summary": get_summary_format,
     "formulas": get_formulas_format,
     "references": get_references_format,
@@ -986,6 +996,7 @@ _POLISH_FORMAT_FNS = {
     "toc": get_toc_format,
     "link": get_link_format,
     "screenshot": get_screenshot_format,
+    "screenshot_card": get_screenshot_card_format,
     "formulas": get_formulas_format,
     "references": get_references_format,
     "images": get_images_format,
@@ -1027,6 +1038,8 @@ def _build_hard_constraints(
         return ""
     parts = []
     for f in formats:
+        if f == "screenshot_card" and "screenshot" not in formats:
+            continue
         fn = format_fns.get(f)
         if not fn:
             # ⚠️ **这里不是漏了 `followup`**（2026-10-11）：追问卡片是登记在

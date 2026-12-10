@@ -21,6 +21,7 @@ function formatEntries(prefs: GenPrefs): { fmt: string; on: boolean }[] {
     { fmt: 'toc', on: prefs.formatToc },
     { fmt: 'link', on: prefs.formatLink },
     { fmt: 'screenshot', on: prefs.formatScreenshot },
+    { fmt: 'screenshot_card', on: !!prefs.screenshotCard && prefs.formatScreenshot },
     { fmt: 'summary', on: prefs.formatSummary },
     { fmt: 'chart', on: prefs.formatChart },
     { fmt: 'followup', on: prefs.formatFollowUp },
@@ -130,6 +131,7 @@ export function buildGenOptions(
 
     video_understanding: isVideo ? prefs.videoUnderstanding : undefined,
     video_direct: isVideo && prefs.videoUnderstanding ? (prefs.videoDirect || undefined) : undefined,
+    video_mode: isVideo ? prefs.videoMode ?? "interval" : undefined,
     video_interval: isVideo ? prefs.videoInterval : undefined,
     grid_cols: isVideo ? prefs.gridCols : undefined,
     grid_rows: isVideo ? prefs.gridRows : undefined,

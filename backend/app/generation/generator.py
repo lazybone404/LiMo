@@ -72,7 +72,7 @@ def _post_process_content_markers(markdown: str) -> str:
     return re.sub(r'\*(Content-\[\d{1,2}:\d{1,2}\])', r'\1', markdown)
 
 
-def _screenshot_fail_note(ts: int) -> str:
+def _screenshot_fail_note(ts: float) -> str:
     """截图失败提示文本（替换标记，零残留）。
 
     ⚠️ 与 `chart_renderer._fail_note` 同形态、同纪律：失败的**标记必然被替换**——
@@ -85,14 +85,17 @@ def _screenshot_fail_note(ts: int) -> str:
     （带不带括号、前导 `*` 有无），嵌进去会让失败提示**读起来千奇百怪**；失败提示
     应当形态一致。
     """
-    mm, ss = divmod(max(ts, 0), 60)
+    mm, ss = divmod(int(max(ts, 0)), 60)
     return f"\n📸 截图生成失败（{mm:02d}:{ss:02d}）\n"
 
 
-def _post_process_screenshots(markdown: str, video_path: str | None, doc_dir: str = "") -> str:
+def _post_process_screenshots(markdown: str, video_path: str | None, doc_dir: str = "", as_card: bool = False) -> str:
     """将 *Screenshot-[mm:ss] 标记替换为 assets/xxx 相对路径截图引用"""
     if not video_path or not os.path.exists(video_path):
-        logger.info("原片截图：无视频文件，跳过（video_path=%s）", video_path)
+        from app.utils.screenshot_marker import extract_screenshot_timestamps
+        for marker, ts in extract_screenshot_timestamps(markdown):
+            markdown = markdown.replace(marker, _screenshot_fail_note(ts), 1)
+        logger.warning("原片截图：无可用原片，已标出截图失败")
         return markdown
     if not doc_dir:
         # P1-9：无目标目录时跳过——写入随机 mkdtemp 会永久泄漏目录，且截图引用
@@ -112,12 +115,22 @@ def _post_process_screenshots(markdown: str, video_path: str | None, doc_dir: st
         logger.info("原片截图：找到 %d 个标记，开始 ffmpeg 抽帧", len(matches))
         output_dir = os.path.join(doc_dir, "assets")
         os.makedirs(output_dir, exist_ok=True)
+        import json
+        selection_path = Path(video_path + ".selection.json")
+        allowed = None
+        if selection_path.is_file():
+            allowed = {step["time"] for step in json.loads(selection_path.read_text(encoding="utf-8"))["steps"]}
         for idx, (marker, ts) in enumerate(matches):
             try:
+                if allowed is not None and ts not in allowed:
+                    markdown = markdown.replace(marker, "\n> 该步骤没有经过画面核对的截图。\n", 1)
+                    continue
                 img_path = generate_screenshot(video_path, output_dir, ts, idx)
                 filename = Path(img_path).name
                 img_url = f"assets/{filename}"
-                markdown = markdown.replace(marker, f"![]({img_url})", 1)
+                from app.services.video_screenshots import timestamp
+                caption = timestamp(ts) if as_card else ""
+                markdown = markdown.replace(marker, f"![{caption}]({img_url})", 1)
                 logger.info("原片截图：%s → %s", marker, filename)
             except Exception as e:
                 # P1-07：失败**必须替换标记**（此前只 logger.warning，标记原样留在正文）。
@@ -127,6 +140,10 @@ def _post_process_screenshots(markdown: str, video_path: str | None, doc_dir: st
                 logger.warning("截图生成失败 ts=%ds: %s", ts, e)
                 markdown = markdown.replace(marker, _screenshot_fail_note(ts), 1)
 
+        if as_card:
+            from app.services.screenshot_cards import combine_sections
+            selection = json.loads(selection_path.read_text(encoding="utf-8"))["steps"] if selection_path.is_file() else None
+            markdown = combine_sections(markdown, Path(doc_dir), selection)
         return markdown
     except Exception as e:
         logger.warning("截图后处理失败: %s", e)
@@ -153,12 +170,16 @@ class Generator:
 
     # ── 公开接口 ──
 
-    def _usage_of(self, tokens: dict) -> dict:
+    def _usage_of(self, tokens: dict, include_selection: bool = False) -> dict:
         """LLMService 回调的原始 token 数 → 自证头的 `generated.usage`（含金额）。
 
         单价从 `self.config` 的已启用模型条目查（用户填的每百万 token 价），查不到
         就没有 `cost` 键——**不拿 0 冒充「不花钱」**（见 `core/pricing.py`）。
         """
+        tokens = dict(tokens)
+        if include_selection:
+            for key, value in getattr(self._prep, "selection_usage", {}).items():
+                tokens[key] = (tokens.get(key) or 0) + value
         return usage_record(
             tokens.get("prompt_tokens"), tokens.get("completion_tokens"),
             config=self.config, provider=self._llm.provider, model=self._llm.model)
@@ -205,7 +226,7 @@ class Generator:
             processed_text, vl_config, keep_refs,
             send_to_llm=send_to_llm, optimize_images=image_optimize,
             video_direct=video_direct,
-            doc_direct=doc_direct, doc_path=doc_path,
+            doc_direct=doc_direct, doc_path=doc_path, cancel_event=cancel_event,
         )
 
         # 参考文件「原文 + 参考」超出模型上下文预算时先 LLM 摘要（装得下则原样返回，零成本）。
@@ -234,10 +255,10 @@ class Generator:
                 on_usage=tokens.update,
             )
             content = _post_process_content_markers(content)
-            if formats and "screenshot" in formats:
+            if formats and "screenshot" in formats and (video_path or vl_config):
                 # P1-1：ffmpeg 抽帧放线程池，释放事件循环
                 content = await asyncio.to_thread(
-                    _post_process_screenshots, content, video_path, doc_dir=self._prep.doc_dir)
+                    _post_process_screenshots, content, video_path, doc_dir=self._prep.doc_dir, as_card="screenshot_card" in formats)
             if formats and "chart" in formats:
                 # P1-1：图表渲染放线程池，释放事件循环
                 content = await asyncio.to_thread(render_charts, content, self._prep.doc_dir)
@@ -255,7 +276,7 @@ class Generator:
             # 此前该字段声明了却从无赋值（死字段），文档 §2「markdown 条目没有生成模型」
             # 说的就是它。
             generation_model=self._llm.model,
-            usage=self._usage_of(tokens),
+            usage=self._usage_of(tokens, include_selection=True),
         )
 
     async def generate_both(
@@ -299,7 +320,7 @@ class Generator:
             processed_text, vl_config, keep_refs,
             send_to_llm=send_to_llm, optimize_images=image_optimize,
             video_direct=video_direct,
-            doc_direct=doc_direct, doc_path=doc_path,
+            doc_direct=doc_direct, doc_path=doc_path, cancel_event=cancel_event,
         )
 
         # 参考文件超出模型上下文预算时先摘要（同上）。双产物里 reference 只注入 notes，
@@ -344,7 +365,7 @@ class Generator:
                 style=_coerce_style(style),
                 mode=GenerateMode.NOTES,
                 generation_model=self._llm.model,
-                usage=self._usage_of(tokens),
+                usage=self._usage_of(tokens, include_selection=True),
             )
             polished = MarkdownView(
                 id=f"md_{uuid.uuid4().hex[:12]}", transcript_id="",
@@ -352,7 +373,7 @@ class Generator:
                 style=_coerce_style(style),
                 mode=GenerateMode.POLISHED,
                 generation_model=self._llm.model,
-                usage=self._usage_of(tokens),
+                usage=self._usage_of(tokens, include_selection=True),
             )
             return polished, mv
 
@@ -397,11 +418,11 @@ class Generator:
             # 成稿检查与定点修订（notes 侧）。放在截图与图表渲染**之前**：
             # 那时正文还是模型原样写的几句话，没有混进图片路径与图表占位。
             content_b = await _revise_notes(self._llm, content_b, cancel_event=cancel_event)
-            if formats and "screenshot" in formats:
+            if formats and "screenshot" in formats and (video_path or vl_config):
                 # P1-1：ffmpeg 抽帧放线程池（两路并行），释放事件循环
                 content_a, content_b = await asyncio.gather(
-                    asyncio.to_thread(_post_process_screenshots, content_a, video_path, doc_dir=self._prep.doc_dir),
-                    asyncio.to_thread(_post_process_screenshots, content_b, video_path, doc_dir=self._prep.doc_dir),
+                    asyncio.to_thread(_post_process_screenshots, content_a, video_path, doc_dir=self._prep.doc_dir, as_card="screenshot_card" in formats),
+                    asyncio.to_thread(_post_process_screenshots, content_b, video_path, doc_dir=self._prep.doc_dir, as_card="screenshot_card" in formats),
                 )
             if formats and "chart" in formats:
                 # 图表只入 notes（content_b）——polished 也渲染会写同名 chart_N.png 覆盖 notes 图（P0-3）
@@ -418,6 +439,8 @@ class Generator:
             generation_model=self._llm.model,
             usage=self._usage_of(tokens_a),
         )
+        for key, value in getattr(self._prep, "selection_usage", {}).items():
+            tokens_b[key] = tokens_b.get(key, 0) + value
         notes = MarkdownView(
             id=f"md_{uuid.uuid4().hex[:12]}", transcript_id="",
             content=content_b,
@@ -430,6 +453,8 @@ class Generator:
 
     @staticmethod
     def _cleanup_video(video_path: str | None):
+        if video_path:
+            Path(video_path + ".selection.json").unlink(missing_ok=True)
         if video_path and os.path.exists(video_path):
             try:
                 os.remove(video_path)

@@ -95,6 +95,7 @@ class ContentPreparer:
         video_direct: bool = False,
         doc_direct: bool = False,
         doc_path: str = "",
+        cancel_event=None,
     ) -> tuple[str, list[str] | None, str | None, dict | None]:
         """准备生成上下文：VL管线 → 剥离转录图片 → 文档直传 → 截断 → 合并。
 
@@ -110,18 +111,49 @@ class ContentPreparer:
         """
         import asyncio
         loop = asyncio.get_event_loop()
+        self.selection_usage = {}
 
         # --- VL 管线：截帧 → 网格图（始终执行，结果按 keep_refs/send_to_llm 分流）---
         vl_image_urls = None
         video_path = None
         vl_text_inline = ""
-        if vl_config:
+        if vl_config and vl_config.get("video_mode") == "keyframes" and not video_direct:
+            import json
+            from app.services.video_frame_selection import select_frames
+            from app.services.video_screenshots import timestamp
+            from app.generation.prompt import _format_segments
+
+            video_path = await asyncio.to_thread(
+                self._download_video, vl_config.get("source_url", ""), vl_config.get("cookies", ""),
+                vl_config.get("source_path", ""))
+            if not video_path:
+                raise ValueError("无法取得原片，按需选帧未开始")
+            try:
+                selected = await select_frames(video_path, raw_text, self.llm_config, cancel_event)
+                self.selection_usage = selected["usage"]
+                selection_path = Path(video_path + ".selection.json")
+                selection_path.write_text(json.dumps(selected, ensure_ascii=False), encoding="utf-8")
+                if self.doc_dir:
+                    import uuid
+                    Path(self.doc_dir, f"frame-selection-{uuid.uuid4().hex[:12]}.json").write_text(
+                        json.dumps(selected, ensure_ascii=False), encoding="utf-8")
+                raw_text = _format_segments(raw_text) + "\n\n【已核对原帧】\n" + "\n".join(
+                    (f"*Screenshot-[{timestamp(step['time'])}]" if vl_config.get("include_screenshots")
+                     else f"画面时间 {timestamp(step['time'])}") + " — " +
+                    (f"卡片「{step['card']}」：" if step.get('card') else '') + step['text']
+                    for step in selected["steps"]
+                )
+            except BaseException:
+                from app.generation.generator import Generator
+                Generator._cleanup_video(video_path)
+                raise
+        elif vl_config:
             logger.info("VL config: interval=%ds grid=%dx%d",
                         vl_config.get("video_interval", 6),
                         vl_config.get("grid_cols", 2),
                         vl_config.get("grid_rows", 2))
             source_url = vl_config.get("source_url", "")
-            if source_url:
+            if source_url or vl_config.get("source_path"):
                 # 视频直传：模型支持 video 时 SDK 直传理解（服务端抽帧）→ 描述文本
                 has_video_cap = has_capability(self.llm_config.get("capabilities", []), "video")
                 if video_direct and has_video_cap:
@@ -200,8 +232,18 @@ class ContentPreparer:
     # ── VL 管线 ──
 
     @staticmethod
-    def _download_video(url: str, cookies: str = "") -> str | None:
+    def _download_video(url: str, cookies: str = "", source_path: str = "") -> str | None:
         """使用 yt-dlp 下载视频文件，返回本地路径"""
+        if source_path and Path(source_path).is_file():
+            import shutil
+            folder = Path(tempfile.mkdtemp(prefix="vl_video_"))
+            target = folder / Path(source_path).name
+            try:
+                shutil.copy2(source_path, target)
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            return str(target)
         import yt_dlp
         tmp_dir = tempfile.mkdtemp(prefix="vl_video_")
         ydl_opts = {
@@ -252,7 +294,7 @@ class ContentPreparer:
         loop = asyncio.get_event_loop()
         cookies = vl_config.get("cookies", "")
         video_path = await loop.run_in_executor(
-            None, ContentPreparer._download_video, source_url, cookies)
+            None, ContentPreparer._download_video, source_url, cookies, vl_config.get("source_path", ""))
         if not video_path:
             logger.warning("视频直传: 视频下载失败，回退纯文本生成")
             return None, None
@@ -325,7 +367,7 @@ class ContentPreparer:
                     vl_config.get("grid_rows", 2))
 
         cookies = vl_config.get("cookies", "")
-        video_path = ContentPreparer._download_video(source_url, cookies)
+        video_path = ContentPreparer._download_video(source_url, cookies, vl_config.get("source_path", ""))
         if not video_path:
             logger.warning("VL: 视频下载失败，回退纯文本生成")
             return None, None

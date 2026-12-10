@@ -64,6 +64,8 @@ interface Props {
   videoUnderstanding: boolean; setVideoUnderstanding: (v: boolean) => void
   videoDirect: boolean; setVideoDirect: (v: boolean) => void
   videoInterval: number; setVideoInterval: (v: number) => void
+  videoMode?: "interval" | "keyframes"; setVideoMode?: (value: "interval" | "keyframes") => void
+  screenshotCard?: boolean; setScreenshotCard?: (value: boolean) => void
   gridCols: number; setGridCols: (v: number) => void
   gridRows: number; setGridRows: (v: number) => void
   dedupeEnabled: boolean; setDedupeEnabled: (v: boolean) => void
@@ -182,9 +184,13 @@ export function GenerateOptions(props: Props) {
               <input type="checkbox" checked={p.formatScreenshot} onChange={e => p.setFormatScreenshot(e.target.checked)}
                 className="w-3.5 h-3.5 accent-accent" />
               <span className="text-[12px]">原片截图</span>
-              <span className="text-[10px] text-disabled">AI 在文中标记时间点 → 本地 ffmpeg 抽帧嵌入，不经过大模型</span>
+              <span className="text-[10px] text-disabled">在对应讲解旁保留真实画面，与 AI 画面理解分别控制</span>
             </label>
           )}
+          {p.formatScreenshot && <label className="ml-5 flex items-center gap-1.5 text-[12px]">
+            <input type="checkbox" checked={p.screenshotCard ?? false} onChange={e => p.setScreenshotCard?.(e.target.checked)} />
+            将相关画面组合展示
+          </label>}
           {isFormatVisible('summary', p.typeMeta) && (
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" checked={p.formatSummary} onChange={e => p.setFormatSummary(e.target.checked)} className="w-3.5 h-3.5 accent-accent" />
@@ -399,6 +405,17 @@ export function GenerateOptions(props: Props) {
           <Camera size={13} className="text-muted" />
           <span className={`text-[12px] ${!p.hasImageModel ? 'text-disabled' : ''}`}>启用</span>
         </label>
+        {p.videoUnderstanding && !p.videoDirect && (
+          <label className="mb-3 block text-[12px]">
+            查看方式
+            <select className="mt-1 w-full rounded border border-border-default bg-surface p-2"
+              value={p.videoMode ?? 'interval'} onChange={event => p.setVideoMode?.(event.target.value as 'interval' | 'keyframes')}>
+              <option value="keyframes">按需查看关键片段</option>
+              <option value="interval">按固定间隔查看全片</option>
+            </select>
+            <span className="mt-1 block text-[11px] text-muted">用于理解视频内容；需要在产物里保留画面时勾选「原片截图」。自动选帧需要复核，会增加视觉模型调用。</span>
+          </label>
+        )}
         {/* 视频直传模型处理：选中模型支持 video 时才可选（方案 §5.1） */}
         <label className={`flex items-center gap-1.5 mb-2 ${p.hasVideoModel ? 'cursor-pointer' : 'cursor-not-allowed'}`}
           title={!p.hasVideoModel ? '当前模型不支持视频直传' : '视频直接传给模型（服务端抽帧），无需本地截帧'}>
@@ -411,7 +428,7 @@ export function GenerateOptions(props: Props) {
         {p.videoUnderstanding && p.hasVideoModel && !p.videoDirect && (
           <p className="text-[11px] text-disabled -mt-1 mb-2">直传开启时无需本地截帧，下方截图参数将置灰</p>
         )}
-        {p.videoUnderstanding && (
+        {p.videoUnderstanding && p.videoMode !== "keyframes" && (
           <div className={`space-y-2 pl-6 border-l-2 border-accent/20 ${p.videoDirect ? 'opacity-40 pointer-events-none' : ''}`} aria-disabled={p.videoDirect}>
             <div>
               <label className="text-[11px] text-muted block mb-0.5">截图间隔（秒）</label>

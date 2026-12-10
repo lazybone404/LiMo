@@ -4,6 +4,8 @@ export interface GenPrefs {
   style: string
   selectedCore: string[]               // ["notes","polished"] — 生成产物的复选框
   formatToc: boolean; formatLink: boolean; formatSummary: boolean; formatScreenshot: boolean
+  screenshotCard?: boolean
+  videoMode?: "interval" | "keyframes"
   formatChart: boolean
   /**
    * 追问卡片：笔记生成完之后，**独立再调一次** LLM，产出 4~6 个「读完可能想问的问题」，
@@ -60,6 +62,7 @@ const DEFAULTS: GenPrefs = {
   // 改掉是替他做决定。想要存量也变，得用户先清 `genPrefs` 或手动选一次。
   style: 'plain', selectedCore: ['notes', 'polished'],
   formatToc: true, formatLink: true, formatSummary: true, formatScreenshot: false, formatChart: false,
+  screenshotCard: false, videoMode: "interval",
   formatFollowUp: false,
   formatTranslate: false, formatFormulas: false, formatReferences: false, formatImages: false,
   imageAnalyze: false, imageOptimize: true,

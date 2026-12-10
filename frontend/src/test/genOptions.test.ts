@@ -22,7 +22,7 @@ import type { EnabledModel } from '../api/client'
 
 /** 后端 `AVAILABLE_OPTIONS` 的一个小切片 —— 只给本文件用到的两个类型。 */
 const GEN_OPTIONS: Record<string, string[]> = {
-  video: ['toc', 'link', 'screenshot', 'summary', 'chart', 'followup'],
+  video: ['toc', 'link', 'screenshot', 'screenshot_card', 'summary', 'chart', 'followup'],
   pdf: ['toc', 'formulas', 'references', 'summary', 'images', 'chart', 'followup'],
   text: ['toc', 'summary', 'formulas', 'chart', 'followup'],
 }
@@ -39,6 +39,16 @@ beforeEach(() => {
 })
 
 describe('buildGenOptions — 视频专属项', () => {
+  it('原片截图和组合展示由各自勾选控制，画面理解不会自动开启', () => {
+    const prefs = { ...loadGenPrefs(), videoUnderstanding: true, formatScreenshot: false, screenshotCard: true }
+    const formats = (value: typeof prefs) => buildGenOptions(value, ctxOf('video')).formats?.split(',') ?? []
+    expect(formats(prefs)).not.toContain('screenshot')
+    expect(formats(prefs)).not.toContain('screenshot_card')
+    const single = formats({ ...prefs, formatScreenshot: true, screenshotCard: false })
+    expect(single).toContain('screenshot')
+    expect(single).not.toContain('screenshot_card')
+    expect(formats({ ...prefs, formatScreenshot: true })).toContain('screenshot_card')
+  })
   it('非视频：视频专属字段一个都不出现，image_analyze 回落普通开关', () => {
     const prefs = { ...loadGenPrefs(), imageAnalyze: true, videoUnderstanding: true }
     const o = buildGenOptions(prefs, ctxOf('pdf'))

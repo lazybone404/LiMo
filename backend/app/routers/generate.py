@@ -12,6 +12,10 @@ from pathlib import Path
 # ── 活跃生成任务追踪（用于 get_markdown 返回 has_active_task）──
 _active_generations: set[str] = set()
 
+
+def _screenshot_formats(formats: list[str]) -> list[str]:
+    return [value for value in formats if value != "screenshot_card" or "screenshot" in formats]
+
 import uuid
 
 from fastapi import APIRouter, Request, Depends
@@ -126,7 +130,7 @@ async def _watch_disconnect(request: Request, cancel_event: asyncio.Event, inter
 
 # ── 类型门控：哪些字段属于哪种 source_type ──
 _TYPE_FIELDS: dict[str, set[str]] = {
-    "video": {"video_understanding", "video_direct", "video_interval", "grid_cols", "grid_rows",
+    "video": {"video_understanding", "video_direct", "video_mode", "video_interval", "grid_cols", "grid_rows",
               "dedupe_enabled", "unit_width", "unit_height", "save_quality",
               "frame_quality_filter", "image_analyze", "image_optimize"},
     "document": {"image_analyze", "image_optimize"},  # PDF/Word/PPT 共享
@@ -306,6 +310,7 @@ class GenerateRequest(BaseModel):
     source_type: str = ""  # 文档类型，用于校验字段。空字符串 = 不校验
     # VL 视觉理解参数（source_type=video 专属）
     video_understanding: bool = False
+    video_mode: str = "interval"
     video_direct: bool = False  # 视频直传模型（DashScope SDK，模型支持 video 时）
     video_interval: int = 6
     grid_cols: int = 2
@@ -427,7 +432,7 @@ async def generate(transcript_id: str, req: GenerateRequest, request: Request) -
             doc_path = ""
         vl_config = None
         if req.video_understanding:
-            source_url = tx.get("sourceUrl", "")
+            source_url = tx.get("sourceUrl") or ""
             # 视频下载 cookie：根据域名选择对应的平台 cookie
             cookies = ""
             auth = config.get("auth", {})
@@ -440,6 +445,9 @@ async def generate(transcript_id: str, req: GenerateRequest, request: Request) -
             vl_config = {
                 "video_understanding": True,
                 "video_direct": req.video_direct,
+                "video_mode": req.video_mode,
+                "source_path": tx.get("sourceFilePath", ""),
+                "include_screenshots": "screenshot" in req.formats,
                 "video_interval": req.video_interval,
                 "grid_cols": req.grid_cols,
                 "grid_rows": req.grid_rows,
@@ -478,7 +486,7 @@ async def generate(transcript_id: str, req: GenerateRequest, request: Request) -
         # 都是「只有一个产物、落 notes 槽」，故共用同一个判据；两条理由各自成段，
         # 任一失效时看注释就知道该去哪一侧找。
         _single_product = source_type in ("composite", "xlsx")
-        formats_list = req.formats
+        formats_list = _screenshot_formats(req.formats)
 
         # ── 解析 mode 为产物列表（逗号分隔）──
         _raw_mode = "notes" if _single_product else (req.mode if req.mode else "")
@@ -510,8 +518,8 @@ async def generate(transcript_id: str, req: GenerateRequest, request: Request) -
             # ── 截图用视频下载（非流式端点也需要，对标流式端点 line 376-396）──
             screenshot_video_path: str | None = None
             if "screenshot" in formats_list and source_type == "video" and not req.video_understanding:
-                source_url = tx.get("sourceUrl", "")
-                if source_url:
+                source_url = tx.get("sourceUrl") or ""
+                if source_url or tx.get("sourceFilePath"):
                     log.info("原片截图：开始下载视频", url=source_url[:80])
                     cookies = ""
                     auth = config.get("auth", {})
@@ -522,7 +530,9 @@ async def generate(transcript_id: str, req: GenerateRequest, request: Request) -
                         cookies = auth.get("youtube", "")
                     loop = asyncio.get_event_loop()
                     screenshot_video_path = await loop.run_in_executor(
-                        None, ContentPreparer._download_video, source_url, cookies)
+                        None, ContentPreparer._download_video, source_url, cookies, tx.get("sourceFilePath", ""))
+                if not screenshot_video_path:
+                    raise AppError("SCREENSHOT_SOURCE_FAILED", "无法读取原片，未开始生成截图；请重试或导入本地视频", status_code=502)
 
             # ── 按产物列表分发 ──
             notes_mv: MarkdownView | None = None
@@ -544,9 +554,9 @@ async def generate(transcript_id: str, req: GenerateRequest, request: Request) -
                 if screenshot_video_path:
                     doc_dir = str(store.get_doc_dir(transcript_id) or "")
                     polished_mv.content = _post_process_screenshots(
-                        polished_mv.content, screenshot_video_path, doc_dir=doc_dir)
+                        polished_mv.content, screenshot_video_path, doc_dir=doc_dir, as_card="screenshot_card" in formats_list)
                     notes_mv.content = _post_process_screenshots(
-                        notes_mv.content, screenshot_video_path, doc_dir=doc_dir)
+                        notes_mv.content, screenshot_video_path, doc_dir=doc_dir, as_card="screenshot_card" in formats_list)
                 polished_mv.transcript_id = transcript_id
                 notes_mv.transcript_id = transcript_id
                 store.save_markdown(polished_mv, file_meta=markdown_meta(
@@ -577,7 +587,7 @@ async def generate(transcript_id: str, req: GenerateRequest, request: Request) -
                 if screenshot_video_path:
                     polished_mv.content = _post_process_screenshots(
                         polished_mv.content, screenshot_video_path,
-                        doc_dir=str(store.get_doc_dir(transcript_id) or ""))
+                        doc_dir=str(store.get_doc_dir(transcript_id) or ""), as_card="screenshot_card" in formats_list)
                 polished_mv.transcript_id = transcript_id
                 store.save_markdown(polished_mv, file_meta=markdown_meta(
                     polished_mv, tx, formats=formats_list,
@@ -600,7 +610,7 @@ async def generate(transcript_id: str, req: GenerateRequest, request: Request) -
                 if screenshot_video_path:
                     notes_mv.content = _post_process_screenshots(
                         notes_mv.content, screenshot_video_path,
-                        doc_dir=str(store.get_doc_dir(transcript_id) or ""))
+                        doc_dir=str(store.get_doc_dir(transcript_id) or ""), as_card="screenshot_card" in formats_list)
                 notes_mv.transcript_id = transcript_id
                 store.save_markdown(notes_mv, file_meta=markdown_meta(
                     notes_mv, tx, formats=formats_list,
@@ -677,6 +687,7 @@ async def generate_stream(transcript_id: str, request: Request,
                           web_search: bool = False,
                           video_understanding: bool = False,
                           video_direct: bool = False,
+                          video_mode: str = "interval",
                           video_interval: int = 6, grid_cols: int = 2,
                           grid_rows: int = 2, dedupe_enabled: bool = True,
                           unit_width: int = 960, unit_height: int = 540,
@@ -785,7 +796,7 @@ async def generate_stream(transcript_id: str, request: Request,
 
     # ── LLMService ──
     # format_list 上移到构造之前：request_timeout 要按是否含 chart 分档。
-    format_list = [f.strip() for f in formats.split(",") if f.strip()]
+    format_list = _screenshot_formats([f.strip() for f in formats.split(",") if f.strip()])
     # ⚠️ 合成文档**不再清空** format_list（2026-11-07）。允许哪些格式由
     # `AVAILABLE_OPTIONS["composite"]` 一处决定，prompt 层按它筛选；这里若再清一次，
     # 就是同一个判据的第二份实现，而两边不一致时用户勾了却没有、界面看不出原因。
@@ -851,7 +862,7 @@ async def generate_stream(transcript_id: str, request: Request,
     # VL 配置
     vl_config = None
     if video_understanding:
-        source_url = tx.get("sourceUrl", "")
+        source_url = tx.get("sourceUrl") or ""
         cookies = ""
         auth = config.get("auth", {})
         url_lower = source_url.lower() if source_url else ""
@@ -862,6 +873,9 @@ async def generate_stream(transcript_id: str, request: Request,
         vl_config = {
             "video_understanding": True,
             "video_direct": video_direct,
+            "video_mode": video_mode,
+            "source_path": tx.get("sourceFilePath", ""),
+            "include_screenshots": "screenshot" in format_list,
             "video_interval": video_interval,
             "grid_cols": grid_cols, "grid_rows": grid_rows,
             "dedupe_enabled": dedupe_enabled,
@@ -878,8 +892,8 @@ async def generate_stream(transcript_id: str, request: Request,
     # ── 截图用视频下载（不开启画面理解时也支持"插入原片截图"）──
     screenshot_video_path: str | None = None
     if "screenshot" in format_list and source_type == "video" and not video_understanding:
-        source_url = tx.get("sourceUrl", "")
-        if source_url:
+        source_url = tx.get("sourceUrl") or ""
+        if source_url or tx.get("sourceFilePath"):
             log.info("原片截图：开始下载视频", url=source_url[:80])
             cookies = ""
             auth = config.get("auth", {})
@@ -891,11 +905,13 @@ async def generate_stream(transcript_id: str, request: Request,
             import asyncio as _asyncio
             loop = _asyncio.get_event_loop()
             screenshot_video_path = await loop.run_in_executor(
-                None, ContentPreparer._download_video, source_url, cookies)
+                None, ContentPreparer._download_video, source_url, cookies, tx.get("sourceFilePath", ""))
             if screenshot_video_path:
                 log.info("原片截图：视频下载完成", path=screenshot_video_path)
             else:
                 log.warning("原片截图：视频下载失败，截图将不可用")
+        if not screenshot_video_path:
+            raise AppError("SCREENSHOT_SOURCE_FAILED", "无法读取原片，未开始生成截图；请重试或导入本地视频", status_code=502)
 
     guard = request.app.state.guard
     cancel_event = asyncio.Event()
@@ -952,10 +968,12 @@ async def generate_stream(transcript_id: str, request: Request,
                     processed_text = await ocr_engine.process(epub_text, str(store.root), doc_dir=str(store.get_doc_dir(transcript_id) or ""))
 
                 # 预处理（VL + 图片剥离 + 文档直传 + 截断）
+                if vl_config and vl_config.get("video_mode") == "keyframes" and not video_direct:
+                    yield f"data: {json.dumps({'type': 'stage', 'message': '正在定位操作片段并核对关键画面…'}, ensure_ascii=False)}\n\n"
                 clean_text, image_urls, video_path, document = await preparer.prepare(
                     processed_text, vl_config, keep_refs, send_to_llm=send_to_llm,
                     optimize_images=image_optimize, video_direct=video_direct,
-                    doc_direct=doc_direct, doc_path=doc_path)
+                    doc_direct=doc_direct, doc_path=doc_path, cancel_event=cancel_event)
                 # 直传时模型要先解析原件才吐第一个 token（实测最长 ~150s，见
                 # doc_understand），这段没有任何 chunk——用 stage 事件让用户看得见，
                 # 否则最坏路径（直传 + 生成 ≈ 10 分钟）看起来就是卡死。
@@ -1184,6 +1202,8 @@ async def generate_stream(transcript_id: str, request: Request,
                         mv, tx, formats=format_list, reasoning_effort=reasoning_effort))
                     _auto_title(store, transcript_id, mv.content)
                 if notes_chunks:
+                    for key, value in getattr(preparer, "selection_usage", {}).items():
+                        notes_tokens[key] = notes_tokens.get(key, 0) + value
                     # P1-1：后处理（截图 ffmpeg + 图表渲染）放线程池，释放事件循环
                     raw_notes = "".join(notes_chunks)
                     notes_content = await asyncio.to_thread(
@@ -1282,12 +1302,16 @@ async def generate_stream(transcript_id: str, request: Request,
                 ocr_engine = OCRPreprocessor(config, ocr_model_id)
                 processed_text = await ocr_engine.process(epub_text, str(store.root), doc_dir=str(store.get_doc_dir(transcript_id) or ""))
 
+            if vl_config and vl_config.get("video_mode") == "keyframes" and not video_direct:
+                yield f"data: {json.dumps({'type': 'stage', 'message': '正在定位操作片段并核对关键画面…'}, ensure_ascii=False)}\n\n"
             clean_text, image_urls, video_path, document = await preparer.prepare(
                 processed_text, vl_config, keep_refs, send_to_llm=send_to_llm,
                 optimize_images=image_optimize, video_direct=video_direct,
-                doc_direct=doc_direct, doc_path=doc_path)
+                doc_direct=doc_direct, doc_path=doc_path, cancel_event=cancel_event)
             if document:
                 yield f"data: {json.dumps({'type': 'stage', 'message': '正在直传 PDF 原件给模型解析，大文件可能需要 1~2 分钟…'}, ensure_ascii=False)}\n\n"
+
+            # 单产物选帧用量和生成用量在最终写盘前合并。
 
             # 参考文件超出模型上下文预算时先摘要（同双产物分支）。
             # 参考文件只注入 notes —— 单产物 polished 时压缩纯属白花钱，直接跳过。
@@ -1394,8 +1418,8 @@ async def generate_stream(transcript_id: str, request: Request,
                         mode=mv_mode, style=Style(style), status="partial",
                         generation_model=llm.model,
                         usage=usage_record(
-                            single_usage.get("prompt_tokens"),
-                            single_usage.get("completion_tokens"),
+                            (single_usage.get("prompt_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("prompt_tokens", 0),
+                            (single_usage.get("completion_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("completion_tokens", 0),
                             config=config, provider=llm.provider, model=llm.model),
                     )
                     store.save_markdown(mv, file_meta=markdown_meta(
@@ -1429,8 +1453,8 @@ async def generate_stream(transcript_id: str, request: Request,
                 mode=mv_mode, style=Style(style),
                 generation_model=llm.model,
                 usage=usage_record(
-                    single_usage.get("prompt_tokens"),
-                    single_usage.get("completion_tokens"),
+                    (single_usage.get("prompt_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("prompt_tokens", 0),
+                    (single_usage.get("completion_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("completion_tokens", 0),
                     config=config, provider=llm.provider, model=llm.model),
             )
             if partial_content:
@@ -1481,8 +1505,8 @@ async def generate_stream(transcript_id: str, request: Request,
                     mode=mv_mode, style=Style(style), status="partial",
                     generation_model=llm.model,
                     usage=usage_record(
-                        single_usage.get("prompt_tokens"),
-                        single_usage.get("completion_tokens"),
+                        (single_usage.get("prompt_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("prompt_tokens", 0),
+                        (single_usage.get("completion_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("completion_tokens", 0),
                         config=config, provider=llm.provider, model=llm.model),
                 )
                 store.save_markdown(mv, file_meta=markdown_meta(
@@ -1505,6 +1529,8 @@ async def generate_stream(transcript_id: str, request: Request,
         finally:
             # P0-5：统一清理下载的视频文件（正常/取消/异常路径均执行，防每次取消泄漏 ~500MB）
             for _vp in (video_path, screenshot_video_path):
+                if _vp:
+                    Path(_vp + ".selection.json").unlink(missing_ok=True)
                 if _vp and os.path.exists(_vp):
                     try:
                         os.remove(_vp)
@@ -1606,7 +1632,7 @@ def _post_process(content: str, formats: list[str],
     """
     content = _post_process_content_markers(content)
     if "screenshot" in formats and video_path:
-        content = _post_process_screenshots(content, str(video_path), doc_dir=doc_dir)
+        content = _post_process_screenshots(content, str(video_path), doc_dir=doc_dir, as_card="screenshot_card" in formats)
     if "chart" in formats and render_chart:
         content = render_charts(content, doc_dir)
     # LLM 可能把 assets/ 图片幻觉改写成 /api/... 绝对 URL → 规范化回相对 assets/（存储规范）

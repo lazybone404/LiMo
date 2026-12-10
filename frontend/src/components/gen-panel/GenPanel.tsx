@@ -89,6 +89,8 @@ export function GenPanel() {
   const [formatToc, setFormatToc] = useState(saved.formatToc)
   const [formatLink, setFormatLink] = useState(saved.formatLink)
   const [formatSummary, setFormatSummary] = useState(saved.formatSummary)
+  const [screenshotCard, setScreenshotCard] = useState(saved.screenshotCard ?? false)
+  const [videoMode, setVideoMode] = useState<"interval" | "keyframes">(saved.videoMode ?? "interval")
   const [formatScreenshot, setFormatScreenshot] = useState(saved.formatScreenshot)
   const [formatChart, setFormatChart] = useState(saved.formatChart ?? false)
   const [formatFollowUp, setFormatFollowUp] = useState(saved.formatFollowUp ?? false)
@@ -189,9 +191,9 @@ export function GenPanel() {
   const engineOptions: Record<string, EngineOption[]> = caps?.engineOptions || {}
   const engineBindings: Record<string, number | null> = caps?.engineBindings || {}
   const handleEngineChange = async (category: string, modelId: number | null) => {
+    await saveEngineBindings({ [category]: modelId ?? [] })
     const updated = { ...engineBindings, [category]: modelId }
     if (caps) setCapabilities({ ...caps, engineBindings: updated })
-    await saveEngineBindings(updated)
   }
 
   // ── 文档引擎过滤 ──
@@ -321,14 +323,14 @@ export function GenPanel() {
     imageAnalyze, imageOptimize,
     ocrEnabled, ocrModelId,
     selectedModelId,
-    videoUnderstanding, videoDirect, videoInterval,
+    videoUnderstanding, videoDirect, videoInterval, videoMode, screenshotCard,
     docDirect, webSearch, reasoningEffort,
     gridCols, gridRows, dedupeEnabled, unitWidth, unitHeight, saveQuality, frameQualityFilter,
     imageMode, userNotes, notesExpanded, streamDisplay,
   }), [style, selectedCore, formatToc, formatLink, formatSummary, formatScreenshot, formatChart,
     formatFollowUp, legacyFormatTranslate, formatFormulas, formatReferences, formatImages,
     imageAnalyze, imageOptimize, ocrEnabled, ocrModelId, selectedModelId,
-    videoUnderstanding, videoDirect, videoInterval, docDirect, webSearch, reasoningEffort,
+    videoUnderstanding, videoDirect, videoInterval, videoMode, screenshotCard, docDirect, webSearch, reasoningEffort,
     gridCols, gridRows, dedupeEnabled, unitWidth, unitHeight, saveQuality, frameQualityFilter,
     imageMode, userNotes, notesExpanded, streamDisplay])
 
@@ -1293,6 +1295,8 @@ export function GenPanel() {
                   reasoningEffort={reasoningEffort} setReasoningEffort={setReasoningEffort}
                   style={style} setStyle={setStyle} styleKeys={styleKeysWithNone}
                   selectedCore={selectedCore} setSelectedCore={setSelectedCore}
+                  videoMode={videoMode} setVideoMode={setVideoMode}
+                  screenshotCard={screenshotCard} setScreenshotCard={setScreenshotCard}
                   videoUnderstanding={videoUnderstanding} setVideoUnderstanding={setVideoUnderstanding}
                   videoDirect={videoDirect} setVideoDirect={setVideoDirect}
                   videoInterval={videoInterval} setVideoInterval={setVideoInterval}
