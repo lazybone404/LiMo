@@ -41,7 +41,8 @@ class DashScopeOCREngine(Engine):
         self._model_name = "qwen-vl-max"  # 默认 VL 模型
         self.capabilities = ["text", "table", "ocr", "image"]
 
-    def execute(self, file_path: str, model_name: str = "", mode: str = "default") -> OCRResult:
+    def execute(self, file_path: str, model_name: str = "", mode: str = "default",
+                subtitle: bool = False, subtitle_rows: int = 0) -> OCRResult:
         """从图片提取文字或理解内容。
 
         mode:
@@ -71,7 +72,20 @@ class DashScopeOCREngine(Engine):
         data_url = f"data:{mime};base64,{image_b64}"
 
         # 按模式选择 prompt
-        if mode == "table":
+        if subtitle:
+            prompt_text = (
+                "这是视频固定字幕区域的裁剪图。只抄录解说字幕，保留原文和换行。"
+                "忽略背景作品、商标、台标和软件界面文字。"
+                "不要解释、描述图片、输出 Markdown 表格、HTML 或代码围栏。"
+                "没有解说字幕时输出空字符串，不要回复‘无文字内容’。"
+            )
+            if subtitle_rows > 1:
+                prompt_text += (
+                    f"图片是 {subtitle_rows} 个独立字幕条的拼贴，左边 1 到 {subtitle_rows} 是编号，不是字幕。"
+                    '按编号返回 JSON 对象，例如 {"1":"第一条原文","2":""}。'
+                    "每个编号必须出现，空白字幕用空字符串，不跨编号合并文字。只输出 JSON。"
+                )
+        elif mode == "table":
             prompt_text = (
                 "请提取并输出这张图片中的表格数据。\n"
                 "规则：\n"

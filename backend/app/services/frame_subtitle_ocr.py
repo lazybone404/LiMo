@@ -6,6 +6,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -39,24 +40,32 @@ class SubtitleReader:
         if self.vision:
             return await self._read_sheet(frames, cancel)
         file = work / "crop.png"
-        frames[0].image.save(file)
+        (subtitle_sheet(frames) if len(frames) > 1 else frames[0].image).save(file)
         kwargs = {"cancel_event": cancel} if self.id.startswith("plugin:") else {
             "model_name": self.model_name,
         }
+        if getattr(self.engine, "name", "") == "dashscope-ocr":
+            kwargs["subtitle"] = True
+            if len(frames) > 1:
+                kwargs["subtitle_rows"] = len(frames)
         result = await asyncio.to_thread(self.engine.run, str(file), **kwargs)
-        return [((getattr(result, "text", "") or "").strip(),
+        text = (getattr(result, "text", "") or "").strip()
+        if len(frames) > 1:
+            try:
+                return decode_sheet(text, len(frames))
+            except (json.JSONDecodeError, ValueError):
+                # OCR 有时把字幕里的引号直接放进 JSON；缩小失败批次，不能猜编号。
+                logging.getLogger(__name__).warning("拼贴字幕编号解析失败，拆小重读：rows=%d", len(frames))
+                middle = len(frames) // 2
+                first = await self.read(frames[:middle], work, cancel)
+                return first + await self.read(frames[middle:], work, cancel)
+        if text in {"无文字内容", "无字幕", "未检测到字幕"}:
+            text = ""
+        return [(text,
                  getattr(result, "confidence", None) or None)]
 
     async def _read_sheet(self, frames: list[SubtitleFrame], cancel) -> list[tuple[str, None]]:
-        gutter = 26
-        rows = Image.new("RGB", (max(frame.image.width for frame in frames) + gutter,
-                                sum(max(frame.image.height, 28) + 8 for frame in frames)), "white")
-        draw = ImageDraw.Draw(rows)
-        y = 0
-        for i, frame in enumerate(frames, start=1):
-            draw.text((3, y + 7), str(i), fill="black")
-            rows.paste(frame.image, (gutter, y))
-            y += max(frame.image.height, 28) + 8
+        rows = subtitle_sheet(frames)
         buffer = io.BytesIO()
         rows.save(buffer, format="PNG")
         uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
@@ -66,13 +75,30 @@ class SubtitleReader:
         )
         text = (await self.vision.call(prompt, image_urls=[uri], max_tokens=2048,
                                       max_continuations=0, cancel_event=cancel)).strip()
-        if text.startswith("```"):
-            text = text.split("\n", 1)[-1].removesuffix("```").strip()
-        data = json.loads(text)
-        if not isinstance(data, dict):
-            raise ValueError("视觉模型没有返回有效字幕字典")
-        return [(value.strip() if isinstance(value := data.get(str(i)), str) else "", None)
-                for i in range(1, len(frames) + 1)]
+        return decode_sheet(text, len(frames))
+
+
+def subtitle_sheet(frames: list[SubtitleFrame]) -> Image.Image:
+    gutter = 26
+    rows = Image.new("RGB", (max(frame.image.width for frame in frames) + gutter,
+                            sum(max(frame.image.height, 28) + 8 for frame in frames)), "white")
+    draw = ImageDraw.Draw(rows)
+    y = 0
+    for i, frame in enumerate(frames, start=1):
+        draw.text((3, y + 7), str(i), fill="black")
+        rows.paste(frame.image, (gutter, y))
+        y += max(frame.image.height, 28) + 8
+    return rows
+
+
+def decode_sheet(text: str, count: int) -> list[tuple[str, None]]:
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1].removesuffix("```").strip()
+    data = json.loads(text)
+    if not isinstance(data, dict) or any(not isinstance(data.get(str(i)), str) for i in range(1, count + 1)):
+        raise ValueError("拼贴字幕的编号或内容不完整，未写回转录，请重试。")
+    texts = [data[str(i)].strip() for i in range(1, count + 1)]
+    return [("" if text in {"无文字内容", "无字幕", "未检测到字幕"} else text, None) for text in texts]
 
 
 def subtitle_readers(config: dict) -> list[SubtitleReader]:
@@ -98,6 +124,7 @@ def subtitle_readers(config: dict) -> list[SubtitleReader]:
             if getattr(engine, "api_key", ""):
                 readers.append(SubtitleReader(
                     f"cloud:{provider}:{model_id}", f"{provider} / {model}", True,
+                    batch=VISION_BATCH if name == "dashscope-ocr" else 1,
                     engine=engine, model_name=model,
                 ))
                 break

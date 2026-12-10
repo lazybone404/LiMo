@@ -107,15 +107,20 @@ def _profile(samples: list[np.ndarray], height: int) -> tuple[np.ndarray, int, b
 
 def detect_windows(path: Path, duration: float, width: int, height: int, cancel,
                    *, window_seconds: float = WINDOW_SECONDS) -> list[BandWindow]:
-    """用相邻帧的局部文字变化找字幕；回退到多个窗口共同支持的区域。"""
+    """先在整片样本中确定字幕带，后续窗口固定使用同一位置。"""
     scale = min(320 / width, 320 / height)
     sample_w, sample_h = max(16, round(width * scale)), max(16, round(height * scale))
     win = min(window_seconds, max(6, math.ceil(duration / 2)))
     step = math.ceil(win)
     sample = []
     profiles = []
+    text_rows = []
     for frame in _frames(path, (sample_w, sample_h), 1, cancel, gray=True):
-        sample.append(np.asarray(frame)[:, sample_w // 4:3 * sample_w // 4])
+        center = np.asarray(frame)[:, sample_w // 4:3 * sample_w // 4]
+        sample.append(center)
+        blurred = np.asarray(Image.fromarray(center).filter(ImageFilter.GaussianBlur(1.3)))
+        strokes = (center > 190) & (center.astype(np.int16) - blurred > 25)
+        text_rows.append(strokes.mean(axis=1))
         if len(sample) == step:
             profiles.append(_profile(sample, sample_h))
             sample = []
@@ -126,33 +131,27 @@ def detect_windows(path: Path, duration: float, width: int, height: int, cancel,
     while len(profiles) < count:
         profiles.append(_profile([], sample_h))
 
-    # 录屏内的标题可赢一窗，反复出现在相同高度的动态文字更可能是字幕。
-    peak_rows = [int(np.argmax(score)) for score, _, weak in profiles
-                 if not weak and score.max() > 0]
-    tolerance = max(3, round(sample_h * 0.045))
-    anchor = None
-    if len(peak_rows) >= 5:
-        candidate = max(peak_rows, key=lambda y: sum(abs(y - p) <= tolerance for p in peak_rows))
-        agree = [p for p in peak_rows if abs(candidate - p) <= tolerance]
-        if len(agree) >= max(4, math.ceil(len(peak_rows) / 4)):
-            anchor = int(np.median(agree))
-
-    windows = []
-    for i, (score, band_height, weak) in enumerate(profiles):
-        row = int(np.argmax(score))
-        if anchor is not None:
-            lo, hi = max(0, anchor - tolerance), min(len(score), anchor + tolerance + 1)
-            supported = lo + int(np.argmax(score[lo:hi]))
-            if abs(row - anchor) > tolerance:
-                row = supported if score[supported] >= score.max() * 0.65 else anchor
-                weak = True
-        if score.max() == 0 and anchor is None:
-            windows.append(BandWindow(i * step, min((i + 1) * step, duration), 0, 1, True))
-            continue
-        pad = max(2, round(sample_h * (0.027 if weak else 0.018)))
-        top = max(0, row - pad) / sample_h
-        bottom = min(sample_h, row + band_height + pad) / sample_h
-        windows.append(BandWindow(i * step, min((i + 1) * step, duration), top, bottom, weak))
+    # 字幕位置整片固定，作品和软件界面的局部变化不能逐窗改变字幕框。
+    band_height = max(4, round(sample_h * 0.033))
+    fixed = None
+    if text_rows:
+        changing = np.std(text_rows, axis=0) > 0.001
+        score = np.convolve(np.mean(text_rows, axis=0) * changing,
+                            np.ones(band_height) / band_height, mode="valid")
+        if score.max() >= 0.012:
+            fixed = int(np.argmax(score))
+    if fixed is None:
+        # 深色字幕沿用边缘检测，但按全片共同支持的位置一次定位。
+        scores = [score for score, _, weak in profiles if not weak and score.max() > 0]
+        if not scores:
+            raise ValueError("未找到可靠的固定字幕区域，请改用语音转录或导入 SRT。")
+        band_height = profiles[0][1]
+        fixed = int(np.argmax(np.median(scores, axis=0)))
+    pad = max(2, round(sample_h * 0.018))
+    top = max(0, fixed - pad) / sample_h
+    bottom = min(sample_h, fixed + band_height + pad) / sample_h
+    windows = [BandWindow(i * step, min((i + 1) * step, duration), top, bottom, False)
+               for i in range(count)]
     return windows
 
 
