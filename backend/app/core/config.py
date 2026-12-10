@@ -229,7 +229,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
              {"model_name": "paraformer-v2", "category": "asr", "desc": "离线语音转文字 · 支持大文件"},
              {"model_name": "qwen-vl-max", "category": "ocr", "desc": "旗舰视觉 · 文字提取"},
              {"model_name": "qwen-vl-plus", "category": "ocr", "desc": "轻量视觉 · 文字提取"},
-             {"model_name": "qwen-vl-ocr-latest", "category": "ocr", "desc": "纯OCR识别 · 文档/表格/公式"},
+             {"model_name": "qwen-vl-ocr-2025-11-20", "category": "ocr", "desc": "纯OCR识别 · 文档/表格/公式"},
              {"model_name": "qwen3-vl-flash", "category": "ocr", "desc": "快速视觉 · 最低成本"},
              {"model_name": "qwen3.5-ocr", "category": "ocr", "desc": "视觉 · 卡证票据OCR"},
          ]},

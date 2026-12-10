@@ -84,7 +84,8 @@ def _migrate_remove_tesseract(config: dict) -> bool:
     ocr_list = bindings.get("ocr", [])
     if isinstance(ocr_list, int):
         ocr_list = [ocr_list]
-    emap = {m["id"] for m in models}
+    from app.core.config import build_engine_models
+    emap = {m["id"] for m in build_engine_models(config) if m["category"] == "ocr"}
     new_ocr = [mid for mid in ocr_list if mid in emap]
     if len(new_ocr) != len(ocr_list):
         bindings["ocr"] = new_ocr
@@ -278,7 +279,9 @@ def init_engines(config: dict | None = None):
     asr_list: list = bindings.get("asr", [])
     asr_old = list(asr_list)
     # 清理失效的绑定（ID 在 engine_models 中不存在，含已迁移移除的 faster-whisper id）
-    asr_list = [mid for mid in asr_list if mid in existing_ids]
+    from app.core.config import build_engine_models
+    valid_asr_ids = {m["id"] for m in build_engine_models(config) if m["category"] == "asr"}
+    asr_list = [mid for mid in asr_list if mid in existing_ids or mid in valid_asr_ids]
     # 仅在绑定列表为空时初始化默认绑定，尊重用户手动调整的顺序
     if not asr_list:
         asr_list = [mid_bcut]
@@ -460,23 +463,23 @@ def init_engines(config: dict | None = None):
     except Exception as e:
         logger.warning(f"DeepSeek ASR init failed: {e}")
 
-    # OCR 默认绑定（2026-08-04）：未绑定且 dashscope 有 key → 默认 qwen-vl-ocr-latest
+    # OCR 默认绑定：未绑定且 dashscope 有 key → 使用已验证的具体日期版本。
     # （图片转文字专用模型，比 VL 大模型便宜）。避免「无可用 OCR 引擎」
     # （扫描件 OCR / 图片处理回退）。用户可在设置页改绑。
     # 2026-11-14：dashscope 没 Key 而 DeepSeek 有时，绑到 deepseek-ocr —— 否则
     # 「注册了但从不被选中」，表现是扫描件永远是占位文本，而设置页看起来已配好。
     if not doc_bindings.get("ocr"):
         if dashscope_ocr_key:
-            ocr_mid = int(_hl.md5("engine:dashscope:qwen-vl-ocr-latest".encode()).hexdigest()[:8], 16)
+            ocr_mid = int(_hl.md5("engine:dashscope:qwen-vl-ocr-2025-11-20".encode()).hexdigest()[:8], 16)
             if ocr_mid not in existing_ids:
                 engine_models.append({
                     "id": ocr_mid, "provider_id": "dashscope",
-                    "model_name": "qwen-vl-ocr-latest", "category": "ocr",
+                    "model_name": "qwen-vl-ocr-2025-11-20", "category": "ocr",
                 })
                 existing_ids.add(ocr_mid)
                 models_changed = True
             doc_bindings["ocr"] = ocr_mid
-            logger.info("Auto-bound OCR default: qwen-vl-ocr-latest (id=%d)", ocr_mid)
+            logger.info("Auto-bound OCR default: qwen-vl-ocr-2025-11-20 (id=%d)", ocr_mid)
         elif deepseek_key and EngineRegistry.get("ocr", "deepseek-ocr") is not None:
             ocr_mid = int(_hl.md5("engine:deepseek:deepseek-ocr".encode()).hexdigest()[:8], 16)
             if ocr_mid not in existing_ids:

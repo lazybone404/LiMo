@@ -18,7 +18,7 @@
 //   · 把 `runWrite` 里的 `'error'` 改成 `'success'` → 第 1 条红。
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, fireEvent } from '@testing-library/react'
+import { render, fireEvent, waitFor, act } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ProviderSettings } from '../components/settings/ProviderSettings'
@@ -28,11 +28,13 @@ import { useStore } from '../store'
 // 只能经 `vi.hoisted` 的容器间接引用（直接引用外部变量会报「提升越界」）。
 const h = vi.hoisted(() => ({
   updateProvider: async (..._a: unknown[]) => ({}),
+  setSceneModels: async (..._a: unknown[]) => ({}),
+  models: [] as { id: number; provider_id: string; model_name: string; capabilities: string[] }[],
 }))
 
 vi.mock('../api/client', () => ({
   listProviders: async () => [{ id: 'deepseek', name: 'DeepSeek', type: 'built-in', enabled: 1, api_key: '' }],
-  listEnabledModels: async () => [],
+  listEnabledModels: async () => h.models,
   getSceneModels: async () => ({ generate: null, chat: null, image_process: null }),
   listEngineProviders: async () => [],
   listEngineModels: async () => [],
@@ -46,7 +48,7 @@ vi.mock('../api/client', () => ({
   addModel: async () => ({}),
   deleteModel: async () => ({}),
   updateModel: async () => ({}),
-  setSceneModels: async () => ({}),
+  setSceneModels: (...a: unknown[]) => h.setSceneModels(...a),
   getConfig: async () => ({}),
   updateConfig: async () => ({}),
   addEngineProvider: async () => ({}),
@@ -77,6 +79,8 @@ describe('ProviderSettings — 写操作失败可见（P1-13）', () => {
   beforeEach(() => {
     useStore.setState({ toasts: [], capabilities: null })
     h.updateProvider = async () => ({})
+    h.setSceneModels = async () => ({})
+    h.models = []
   })
 
   it('保存失败 → error toast 带后端原因（不再是「看起来保存成功了」）', async () => {
@@ -90,6 +94,34 @@ describe('ProviderSettings — 写操作失败可见（P1-13）', () => {
     // 文案要能读懂：动作名 + 后端原话（「保存 API Key失败：HTTP 400: 该厂商不存在」）
     expect(t[0].message).toContain('保存 API Key失败')
     expect(t[0].message).toContain('该厂商不存在')
+  })
+
+  it('场景保存失败时继续显示实际绑定，只提交修改的用途', async () => {
+    h.models = [{ id: 2, provider_id: 'deepseek', model_name: 'model-b', capabilities: ['text'] }]
+    const save = vi.fn(async () => { throw new Error('保存失败') })
+    h.setSceneModels = save
+    const { findByRole } = render(<ProviderSettings />)
+    const select = await findByRole('combobox', { name: '生成笔记' })
+    await waitFor(() => expect(select.querySelector('option[value="2"]')).not.toBeNull())
+    fireEvent.change(select, { target: { value: '2' } })
+    await waitFor(() => expect(useStore.getState().toasts.some(t => t.type === 'error')).toBe(true))
+    expect(select).toHaveValue('')
+    expect(save).toHaveBeenCalledWith({ generate: 2 })
+  })
+
+  it('场景保存成功后才更新显示，保存期间不重复切换', async () => {
+    h.models = [{ id: 2, provider_id: 'deepseek', model_name: 'model-b', capabilities: ['text'] }]
+    let finish!: () => void
+    h.setSceneModels = () => new Promise(resolve => { finish = () => resolve({}) })
+    const { findByRole } = render(<ProviderSettings />)
+    const select = await findByRole('combobox', { name: '生成笔记' })
+    await waitFor(() => expect(select.querySelector('option[value="2"]')).not.toBeNull())
+    fireEvent.change(select, { target: { value: '2' } })
+    expect(select).toBeDisabled()
+    expect(select).toHaveValue('')
+    await act(async () => finish())
+    await waitFor(() => expect(select).toHaveValue('2'))
+    expect(select).not.toBeDisabled()
   })
 
   it('对照：保存成功 → success toast，不产生 error', async () => {

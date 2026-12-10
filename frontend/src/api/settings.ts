@@ -2,6 +2,7 @@
  * settings 域 — 配置 / LLM 模型管理 / 引擎管理。
  */
 import { apiFetch, BASE } from './core'
+import { notifyConfigChanged } from '../lib/configEvents'
 
 // -- config --
 
@@ -135,7 +136,7 @@ export async function getSceneModels(): Promise<SceneModels> {
   return r.json()
 }
 
-export async function setSceneModels(data: SceneModels) {
+export async function setSceneModels(data: Partial<SceneModels>) {
   const r = await apiFetch(`${BASE}/scene-models`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -178,7 +179,10 @@ export async function getEngineBindings(): Promise<Record<string, number | null>
   return (await apiFetch(`${BASE}/engine-bindings`)).json()
 }
 export async function saveEngineBindings(data: Record<string, number | null | any[]>) {
-  return (await apiFetch(`${BASE}/engine-bindings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bindings: data }) })).json()
+  const response = await apiFetch(`${BASE}/engine-bindings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bindings: data }) })
+  const result = await response.json()
+  notifyConfigChanged()
+  return result
 }
 
 /** 引擎注册表 — 所有已注册引擎按 category 分组 */

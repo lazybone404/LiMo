@@ -8,6 +8,18 @@
 """
 
 import re
+from urllib.parse import urlsplit, urlunsplit
+
+
+def dashscope_ocr_url(base_url: str) -> str:
+    """DashScope 厂商根地址转 OCR 的 OpenAI 兼容入口，保留自定义路径。"""
+    parsed = urlsplit(base_url)
+    official = parsed.hostname in {
+        "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com",
+    } or bool(parsed.hostname and parsed.hostname.endswith(".maas.aliyuncs.com"))
+    if official and parsed.path.rstrip("/") in {"", "/api/v1"}:
+        return urlunsplit(parsed._replace(path="/compatible-mode/v1"))
+    return base_url
 
 # 「路径里已经带版本段」的判据 —— /v1、/v1beta、/v1alpha、/v4、/v2 …
 # 刻意不加 re.I：URL 路径大小写敏感，各家的版本段一律小写；加 I 只会让 `/VIP/v1` 之类误命中。

@@ -31,6 +31,7 @@ export function ProviderSettings() {
   const [llmProviders, setLlmProviders] = useState<Provider[]>([])
   const [enabledModels, setEnabledModels] = useState<EnabledModel[]>([])
   const [sceneModels, setScene] = useState<SceneModels>({ generate: null, chat: null, image_process: null })
+  const [savingScene, setSavingScene] = useState(false)
   const [selectedLlmId, setSelectedLlmId] = useState('deepseek')
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({})
   /** Base URL 编辑态（本地推理常要改成别的端口/主机，默认值不是唯一答案） */
@@ -183,8 +184,12 @@ export function ProviderSettings() {
   })
   const handleSceneBind = (scene: 'generate' | 'chat' | 'image_process', mid: number | null) =>
     runWrite('切换场景模型', async () => {
-      const u = { ...sceneModels, [scene]: mid }; setScene(u); await setSceneModels(u)
-      notifyConfigChanged()  // 场景绑定不经过 loadAll，单独广播
+      setSavingScene(true)
+      try {
+        await setSceneModels({ [scene]: mid })
+        setScene(previous => ({ ...previous, [scene]: mid }))
+        notifyConfigChanged()
+      } finally { setSavingScene(false) }
     })
   const handleSaveLlmKey = () => runWrite('保存 API Key', async () => {
     const current = llmProviders.find(p => p.id === selectedLlmId)?.api_key || ''
@@ -282,7 +287,8 @@ export function ProviderSettings() {
     addToast('引擎厂商已删除')
   })
   const handleEngineBind = (cat: string, modelId: number | null) => runWrite('更新引擎绑定', async () => {
-    const u = { ...engineBindings, [cat]: modelId }; setEngineBindings(u); await saveEngineBindings(u)
+    await saveEngineBindings({ [cat]: modelId ?? [] })
+    await loadAll()
     addToast('引擎绑定已更新')
   })
 
@@ -505,7 +511,7 @@ export function ProviderSettings() {
           ]).map(({ key, label, filter }) => (
             <div key={key} className="flex items-center gap-3">
               <span className="text-[13px] font-medium w-20 shrink-0">{label}</span>
-              <select value={sceneModels[key] || ''} onChange={e => handleSceneBind(key, e.target.value ? Number(e.target.value) : null)}
+              <select aria-label={label} disabled={savingScene} value={sceneModels[key] || ''} onChange={e => handleSceneBind(key, e.target.value ? Number(e.target.value) : null)}
                 className="flex-1 px-3 py-2 bg-surface border border-border-default rounded-[10px] text-[13px] outline-none">
                 <option value="">使用全局默认</option>
                 {enabledModels.filter(filter).map(m => <option key={m.id} value={m.id}>{provName(m.provider_id)} / {m.model_name}</option>)}

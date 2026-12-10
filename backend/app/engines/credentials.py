@@ -20,6 +20,7 @@ import logging
 
 from app.core.deepseek_api import deepseek_api_key
 from app.core.protocols import Engine
+from app.core.url_utils import dashscope_ocr_url
 
 logger = logging.getLogger(__name__)
 
@@ -28,18 +29,20 @@ def provider_credentials(config: dict, provider_id: str,
                          current_key: str = "", current_url: str = "") -> tuple[str, str]:
     """解析某厂商的 `(api_key, base_url)`。
 
-    顺序：引擎实例上已有的值 → `engine_providers[id]` → 厂商专属回退
+    顺序：当前厂商配置 → 厂商专属回退 → 引擎默认值
     （DeepSeek 走 `core/deepseek_api.py` 的四级链；DashScope 额外认 `cloud.*`）。
     只认 `id`，不按 `base_url` 猜身份。
     """
     cfg = config or {}
-    api_key = (current_key or "").strip()
-    base_url = (current_url or "").strip()
+    api_key = ""
+    base_url = ""
+    configured = False
 
     for ep in cfg.get("engine_providers") or []:
         if isinstance(ep, dict) and ep.get("id") == provider_id:
-            api_key = api_key or str(ep.get("api_key") or "").strip()
-            base_url = base_url or str(ep.get("base_url") or "").strip()
+            configured = True
+            api_key = str(ep.get("api_key") or "").strip()
+            base_url = str(ep.get("base_url") or "").strip()
             break
 
     if provider_id == "deepseek":
@@ -48,7 +51,9 @@ def provider_credentials(config: dict, provider_id: str,
         cloud = cfg.get("cloud") or {}
         api_key = api_key or str(cloud.get("dashscope") or cloud.get("alibaba") or "").strip()
 
-    return api_key, base_url
+    if not configured:
+        api_key = api_key or (current_key or "").strip()
+    return api_key, base_url or (current_url or "").strip()
 
 
 def apply_provider_credentials(engine: Engine, config: dict, provider_id: str) -> Engine:
@@ -59,8 +64,8 @@ def apply_provider_credentials(engine: Engine, config: dict, provider_id: str) -
         str(getattr(engine, "base_url", "") or ""),
     )
     out = copy.copy(engine)
-    if api_key and hasattr(out, "api_key"):
+    if hasattr(out, "api_key"):
         out.api_key = api_key
     if base_url and hasattr(out, "base_url"):
-        out.base_url = base_url
+        out.base_url = dashscope_ocr_url(base_url) if provider_id == "dashscope" and engine.name == "dashscope-ocr" else base_url
     return out

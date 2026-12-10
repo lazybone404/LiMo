@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from app.core.dependencies import get_config as get_cfg, get_config_lock
 from app.core.errors import AppError
 
-from app.core.config import DEFAULT_CONFIG
+from app.core.config import DEFAULT_CONFIG, build_engine_models
 from app.core.config_io import merge_sensitive, mask_sensitive
 from app.core.registry import EngineRegistry, ENGINE_CATEGORIES
 from app.core.url_utils import api_root
@@ -495,7 +495,17 @@ def get_scene_models(request: Request, config=Depends(get_cfg)):
 def set_scene_models(data: SceneBindData, request: Request, config=Depends(get_cfg), cfg_lock=Depends(get_config_lock)):
     with cfg_lock:
         cfg = _get_cfg(config)
-        cfg["scene_models"] = {"generate": data.generate, "chat": data.chat, "image_process": data.image_process}
+        updates = data.model_dump(exclude_unset=True)
+        models = {m["id"]: m for m in cfg.get("enabled_models", [])}
+        for scene, mid in updates.items():
+            if mid is None:
+                continue
+            entry = models.get(mid)
+            if entry is None:
+                raise AppError("MODEL_NOT_ENABLED", "所选模型尚未启用", status_code=400)
+            if scene == "image_process" and "image" not in entry.get("capabilities", []):
+                raise AppError("MODEL_NO_IMAGE", "图片处理需要支持图片输入的模型", status_code=400)
+        cfg.setdefault("scene_models", {}).update(updates)
         _save_cfg(cfg)
     return {"status": "ok"}
 
@@ -575,8 +585,10 @@ def update_engine_provider(provider_id: str, data: UpdateEngineProviderBody, req
                         cfg.setdefault("cloud", {})["dashscope"] = merge_sensitive(data.api_key, old_ds_key)
                 if data.base_url is not None:
                     p["base_url"] = data.base_url
+                    updated = True
                 if data.name is not None:
                     p["name"] = data.name
+                    updated = True
                 break
         if updated:
             _save_cfg(cfg)
@@ -603,17 +615,7 @@ def delete_engine_provider(provider_id: str, request: Request, config=Depends(ge
 def list_engine_models(request: Request, config=Depends(get_cfg)):
     """列出所有引擎模型（builtin 自动注册 + 用户自定义），不修改全局 config"""
     cfg = _get_cfg(config)
-    models = [dict(m) for m in cfg.get("engine_models", [])]  # 深拷贝每一项，不污染全局
-    # 从 engine_providers 的 builtin_models 自动注册（只注册引擎类模型）
-    existing = {(m["provider_id"], m["model_name"], m["category"]) for m in models}
-    for prov in cfg.get("engine_providers", []):
-        for bm in prov.get("builtin_models", []):
-            if bm["category"] not in ENGINE_CATEGORIES:
-                continue  # 跳过 LLM 模型
-            key = (prov["id"], bm["model_name"], bm["category"])
-            if key not in existing:
-                mid = int(hashlib.md5(f"engine:{prov['id']}:{bm['model_name']}".encode()).hexdigest()[:8], 16)
-                models.append({"id": mid, "provider_id": prov["id"], "model_name": bm["model_name"], "category": bm["category"]})
+    models = build_engine_models(cfg)
     # 注入 capabilities（来自 EngineRegistry）+ desc（来自 builtin_models）
     providers = {p["id"]: p for p in cfg.get("engine_providers", [])}
     for m in models:
@@ -621,6 +623,10 @@ def list_engine_models(request: Request, config=Depends(get_cfg)):
         name = m["model_name"]
         # capabilities from EngineRegistry
         engine = EngineRegistry.get(cat, name)
+        if engine is None and m["provider_id"] == "dashscope" and cat in ("ocr", "asr"):
+            engine = EngineRegistry.get(cat, f"dashscope-{cat}")
+        elif engine is None and m["provider_id"] == "bcut" and cat == "asr":
+            engine = EngineRegistry.get(cat, "bcut-asr")
         m["capabilities"] = getattr(engine, "capabilities", []) if engine else []
         # desc from builtin_models
         prov = providers.get(m["provider_id"])
@@ -673,7 +679,7 @@ def get_engine_bindings(request: Request, config=Depends(get_cfg)):
     # 构建 name→id 映射（字符串引擎名转数字 ID，前端只认数字）
     import hashlib
     name_to_id: dict[str, dict[str, int]] = {}
-    for m in cfg.get("engine_models", []):
+    for m in build_engine_models(cfg):
         name_to_id.setdefault(m["category"], {})[m["model_name"]] = m["id"]
     # 补充 EngineRegistry 中的引擎（已在模块顶部导入）
     for cat, store in EngineRegistry._stores.items():
@@ -701,20 +707,29 @@ def get_engine_bindings(request: Request, config=Depends(get_cfg)):
 def set_engine_bindings(data: EngineBindData, request: Request, config=Depends(get_cfg), cfg_lock=Depends(get_config_lock)):
     with cfg_lock:
         cfg = _get_cfg(config)
-        def _wrap(v: int | str) -> list:
-            return [v]
         # 合并而非替换：保留其他类别的绑定
         # null 表示"不修改此 key"而非"清空"——前端可能在 capabilities
         # 返回 null 时连带发送，不应覆盖有效绑定。显式清空请发 []。
-        existing = cfg.get("engine_bindings", {})
+        existing = dict(cfg.get("engine_bindings", {}))
+        models = build_engine_models(cfg)
         for key, val in data.bindings.items():
             if val is None:
                 continue
+            category = key.split(":")[0]
+            if category not in ENGINE_CATEGORIES:
+                raise AppError("ENGINE_BAD_CATEGORY", "未知引擎用途", status_code=400)
+            values = val if isinstance(val, list) else [val]
+            for item in values:
+                matched = any(m["category"] == category and (
+                    m["id"] == item or m["model_name"] == item
+                ) for m in models)
+                if isinstance(item, (list, dict, bool)) or not matched:
+                    raise AppError("ENGINE_BAD_BINDING", "所选引擎与用途不匹配或已不可用，请重新选择", status_code=400)
             # 空列表 = 清除绑定（区别于 null = 不修改）
             if isinstance(val, list) and len(val) == 0:
                 existing.pop(key, None)
             else:
-                existing[key] = _wrap(val)
+                existing[key] = values
         cfg["engine_bindings"] = existing
         _save_cfg(cfg)
     return {"status": "ok"}
@@ -744,6 +759,6 @@ def resolve_model(model_id: int, request: Request, config=Depends(get_cfg)):
     return {
         "provider": provider,
         "model_name": llm.get("model", {}).get(provider, "deepseek-flash"),
-        "api_key": llm.get("api_key", ""),
+        "api_key": mask_sensitive(llm.get("api_key", "")),
         "base_url": llm.get("base_url", {}).get(provider, ""),
     }
