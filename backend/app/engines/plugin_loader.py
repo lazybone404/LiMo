@@ -25,6 +25,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,34 @@ from app.core.errors import FatalError
 logger = logging.getLogger(__name__)
 
 PLUGIN_API_VERSION = 1
+
+
+def _available_memory_mb() -> int | None:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("length", wintypes.DWORD), ("load", wintypes.DWORD),
+                *((name, ctypes.c_uint64) for name in (
+                    "total_phys", "avail_phys", "total_page", "avail_page",
+                    "total_virtual", "avail_virtual", "avail_extended",
+                )),
+            ]
+
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.avail_phys // (1024 * 1024)
+        return None
+    if os.name == "posix":
+        try:
+            pages = os.sysconf("SC_AVPHYS_PAGES")
+            return pages * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024) if pages > 0 else None
+        except (OSError, ValueError):
+            pass
+    return None
 
 
 class EnginePlugin:
@@ -80,6 +109,8 @@ class EnginePlugin:
     api_version: int = PLUGIN_API_VERSION
 
     timeout: int = 300                    # 子进程超时秒数（仅进程外模式）
+    python_version: str | None = None    # 安装依赖使用的 Python 主次版本，如 3.12
+    estimated_memory_mb: int = 0         # 进程外插件启动前需要的可用内存，单位 MiB
 
     #: 用户在设置页保存的配置（`config_schema` 表单值）。**由 adapter 回填** ——
     #: 插件自己不要给它初始赋值；没配过时是空 dict，读到就用默认值。
@@ -535,6 +566,15 @@ class _PluginEngineAdapter:
                 f"limo_cancel_{os.getpid()}_{threading.get_ident()}.flag",
             )
             safe["cancel_file"] = cancel_file
+
+        estimate = getattr(self._plugin, "estimated_memory_mb", 0)
+        if estimate > 0:
+            available = _available_memory_mb()
+            if available is not None and available < estimate:
+                raise FatalError(
+                    f"{self.display_name} 需要约 {estimate} MiB 可用内存，"
+                    f"当前可用 {available} MiB。请释放内存后重试。"
+                )
 
         # command 相对路径 → 基于插件目录解析为绝对路径（唯一实现在 `_resolve_command`）
         cmd = _resolve_command(self._plugin, self._plugin_dir)
@@ -1805,6 +1845,54 @@ def _deps_installable(adapter) -> bool:
     return adapter._exec_mode == "external" and _has_requirements(adapter)
 
 
+def _resolve_required_python(version: str) -> Optional[str]:
+    """从已安装的解释器里选指定版本。uv 查找时不下载安装。"""
+    if not re.fullmatch(r"[0-9]+\.[0-9]+", version):
+        return None
+    commands = []
+    if not getattr(sys, "frozen", False):
+        commands.append([sys.executable])
+    launcher = shutil.which("py") if os.name == "nt" else None
+    uv = shutil.which("uv")
+    if launcher:
+        try:
+            installed = subprocess.check_output(
+                [launcher, "-0p"], encoding="utf-8", errors="replace",
+                stderr=subprocess.DEVNULL, timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            if re.search(rf"(?m)^\s*-(?:V:)?{re.escape(version)}(?:-[^\s]+)?\s", installed):
+                commands.append([launcher, f"-{version}"])
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if uv:
+        try:
+            found = subprocess.check_output(
+                [uv, "python", "find", "--no-python-downloads", version],
+                encoding="utf-8", stderr=subprocess.DEVNULL, timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            ).strip()
+            if found:
+                commands.append([found])
+        except (OSError, subprocess.SubprocessError):
+            pass
+    for name in (f"python{version}", "python3", "python"):
+        if path := shutil.which(name):
+            commands.append([path])
+    for cmd in commands:
+        try:
+            output = subprocess.check_output(
+                [*cmd, "-c", "import sys; print('%d.%d' % sys.version_info[:2]); print(sys.executable)"],
+                encoding="utf-8", stderr=subprocess.DEVNULL, timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            ).strip().splitlines()
+            if len(output) == 2 and output[0] == version:
+                return output[1]
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
 def _resolve_venv_base_python() -> Optional[str]:
     """建 venv 用的 base python 路径。
 
@@ -1875,7 +1963,12 @@ def install_plugin_deps(name: str) -> dict:
             if venv_py.exists():
                 shutil.rmtree(pkg_dir / ".venv", ignore_errors=True)
                 logger.warning("Plugin %s: 失效 venv（base python 不可用）已删除，重建中", name)
-            base_py = _resolve_venv_base_python()
+            plugin = getattr(adapter, "_plugin", None)
+            required = getattr(plugin, "python_version", None)
+            base_py = _resolve_required_python(required) if required else _resolve_venv_base_python()
+            if required and not base_py:
+                return {"status": "no-python", "python": "",
+                        "error": f"插件需要 Python {required}，未检测到已安装的解释器"}
             if not base_py:
                 return {
                     "status": "no-python", "python": "",

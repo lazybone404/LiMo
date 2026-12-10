@@ -4,13 +4,14 @@
 > 插件由三方开源发布（GitHub 等），用户拷贝到 `~/.limo/plugins/` 自装。
 > **主程序不做任何插件协议判断**（license 仅前端展示）。
 
-## 六个模板
+## 插件模板
 
 | 模板 | 形态 | 适用 |
 |------|------|------|
 | `pymupdf4llm_plugin.py` + `pymupdf4llm/` | 进程外（`command` + 独立 venv） | 重依赖、长任务（默认主体） |
 | `faster_whisper_plugin.py` + `faster_whisper/` | 进程外（`command` + 独立 venv） | **本地语音转写**（核心只留云端 ASR） |
 | `tesseract_plugin.py` + `tesseract/` | 进程外（subprocess 调自带 tesseract.exe） | 本地 OCR（需自备便携版） |
+| `rapidocr_plugin.py` + `rapidocr/` | 进程外（Python 3.12 + ONNX Runtime） | 本地 OCR，支持画面字幕 |
 | `local_embedding_plugin.py` + `local_embedding/` | **进程外 + 常驻子进程**（`EmbeddingPlugin`） | **本地向量化**（语义检索，免 API、零外发） |
 | `rerank_plugin.py` + `rerank/` | **进程外 + 常驻子进程**（`RerankPlugin`） | **本地重排**（对话侧检索，免 API、零外发） |
 | `simple_trusted_plugin.py` | 进程内（`trusted=true`） | 轻量、无重依赖自研代码 |
