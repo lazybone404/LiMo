@@ -18,7 +18,7 @@ def _screenshot_formats(formats: list[str]) -> list[str]:
 
 import uuid
 
-from fastapi import APIRouter, Request, Depends
+from fastapi import APIRouter, Request, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from datetime import datetime
@@ -31,6 +31,7 @@ from app.core.reference_store import get_references
 from app.core import logging as log
 from app.core.model_resolver import resolve_llm_config, resolve_context_window
 from app.core.pricing import usage_record
+from app.services.artifact_usage import summary as artifact_usage_summary
 from app.core.provider_defaults import provider_requires_api_key
 from app.core.search import update_index
 from app.llm import LLMService, CancelledError
@@ -52,6 +53,11 @@ from app.generation.reference_compressor import (
 from app.storage.store import rewrite_asset_urls
 
 router = APIRouter()
+
+
+@router.get("/generation/usage")
+def generation_usage(days: int = Query(7, ge=1, le=30), store=Depends(get_store)):
+    return artifact_usage_summary(store, days)
 
 
 def _normalize_and_validate_style(style: str) -> str:
@@ -1196,7 +1202,7 @@ async def generate_stream(transcript_id: str, request: Request,
                         usage=usage_record(
                             polished_tokens.get("prompt_tokens"),
                             polished_tokens.get("completion_tokens"),
-                            config=config, provider=llm.provider, model=llm.model),
+                            config=config, provider=llm.provider, model=llm.model, details=polished_tokens),
                     )
                     store.save_markdown(mv, file_meta=markdown_meta(
                         mv, tx, formats=format_list, reasoning_effort=reasoning_effort))
@@ -1217,7 +1223,7 @@ async def generate_stream(transcript_id: str, request: Request,
                         usage=usage_record(
                             notes_tokens.get("prompt_tokens"),
                             notes_tokens.get("completion_tokens"),
-                            config=config, provider=llm.provider, model=llm.model),
+                            config=config, provider=llm.provider, model=llm.model, details=notes_tokens),
                     )
                     store.save_markdown(mv, file_meta=markdown_meta(
                         mv, tx, formats=format_list, reasoning_effort=reasoning_effort,
@@ -1420,7 +1426,7 @@ async def generate_stream(transcript_id: str, request: Request,
                         usage=usage_record(
                             (single_usage.get("prompt_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("prompt_tokens", 0),
                             (single_usage.get("completion_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("completion_tokens", 0),
-                            config=config, provider=llm.provider, model=llm.model),
+                            config=config, provider=llm.provider, model=llm.model, details=single_usage),
                     )
                     store.save_markdown(mv, file_meta=markdown_meta(
                         mv, tx, formats=format_list, reasoning_effort=reasoning_effort))
@@ -1455,7 +1461,7 @@ async def generate_stream(transcript_id: str, request: Request,
                 usage=usage_record(
                     (single_usage.get("prompt_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("prompt_tokens", 0),
                     (single_usage.get("completion_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("completion_tokens", 0),
-                    config=config, provider=llm.provider, model=llm.model),
+                    config=config, provider=llm.provider, model=llm.model, details=single_usage),
             )
             if partial_content:
                 # 续写完成 → 合并内容保存，标记 complete
@@ -1507,7 +1513,7 @@ async def generate_stream(transcript_id: str, request: Request,
                     usage=usage_record(
                         (single_usage.get("prompt_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("prompt_tokens", 0),
                         (single_usage.get("completion_tokens") or 0) + getattr(preparer, "selection_usage", {}).get("completion_tokens", 0),
-                        config=config, provider=llm.provider, model=llm.model),
+                        config=config, provider=llm.provider, model=llm.model, details=single_usage),
                 )
                 store.save_markdown(mv, file_meta=markdown_meta(
                     mv, tx, formats=format_list, reasoning_effort=reasoning_effort))

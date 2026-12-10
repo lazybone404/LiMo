@@ -468,6 +468,8 @@ export interface GenerateResult {
  *  ⚠️ `cost` **不一定有**：只填了输入/输出其中一个单价时不折算金额（不拿 0 冒充
  *  「不花钱」），此时只显示 token 数。整个 `usage` 缺失则两者都不显示。 */
 export interface ArtifactUsage {
+  cached?: number
+  reasoning?: number
   /** 输入 token 数 */
   input: number
   /** 输出 token 数 */

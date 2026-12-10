@@ -1,12 +1,13 @@
 
 import { useEffect, useState } from 'react'
-import { getChatUsage } from '../../api/chat'
+import { getChatUsage, getArtifactUsage } from '../../api/chat'
 import { getErrorMessage } from '../../api/core'
 import { formatTokens } from '../../utils/token'
 
 type UsageSummary = Awaited<ReturnType<typeof getChatUsage>>
 
 export function UsageSettings() {
+  const [source, setSource] = useState<'chat' | 'artifact'>('chat')
   const [days, setDays] = useState(7)
   const [data, setData] = useState<UsageSummary | null>(null)
   const [error, setError] = useState('')
@@ -15,16 +16,23 @@ export function UsageSettings() {
     const controller = new AbortController()
     setData(null)
     setError('')
-    getChatUsage(days, controller.signal)
+    const getUsage = source === 'chat' ? getChatUsage : getArtifactUsage
+    getUsage(days, controller.signal)
       .then(result => { if (!controller.signal.aborted) setData(result) })
       .catch(err => { if (!controller.signal.aborted) setError(getErrorMessage(err)) })
     return () => controller.abort()
-  }, [days])
+  }, [days, source])
 
   return (
     <section className="space-y-4">
-      <h2 className="text-base font-semibold text-foreground">对话用量</h2>
-      <p className="text-sm text-muted">统计网关返回用量的对话主回复。</p>
+      <h2 className="text-base font-semibold text-foreground">用量统计</h2>
+      <div className="flex gap-2" aria-label="用量来源">
+        {([['chat', '对话'], ['artifact', '产物生成']] as const).map(([key, label]) => (
+          <button key={key} type="button" aria-pressed={source === key} onClick={() => setSource(key)}
+            className={`rounded px-3 py-1 text-sm ${source === key ? 'bg-accent/10 text-accent' : 'text-muted hover:bg-surface-hover'}`}>{label}</button>
+        ))}
+      </div>
+      <p className="text-sm text-muted">{source === 'chat' ? '统计网关返回用量的对话主回复。' : '统计已保存产物各版本记录的生成用量，包含历史记录。删除产物后移出统计，不含失败调用及追问补调。缓存和推理是已记录分项，不与输入、输出重复相加。'}</p>
       <div className="flex flex-wrap gap-2">
         {[[1, '今天'], [7, '近 7 天'], [30, '近 30 天']].map(([value, label]) => (
           <button key={value} type="button" aria-pressed={days === value}
@@ -34,13 +42,13 @@ export function UsageSettings() {
       </div>
       {error ? <p role="alert" className="text-sm text-error">{error}</p>
         : !data ? <p className="text-sm text-muted">正在读取用量…</p>
-        : !data.models.length ? <p className="text-sm text-muted">这段时间还没有记录到对话用量。</p>
+        : !data.models.length ? <p className="text-sm text-muted">这段时间还没有记录到{source === 'chat' ? '对话' : '产物生成'}用量。</p>
         : <>
           <DailyUsageChart days={days} rows={data.days} />
-          <UsageTable heading="按模型" rows={data.models.map(row => ({
-            ...row, label: `${row.provider} / ${row.model}`,
+          <UsageTable countLabel={source === 'chat' ? '轮次' : '版本数'} heading="按模型" rows={data.models.map(row => ({
+            ...row, label: row.provider ? `${row.provider} / ${row.model}` : row.model,
           }))} />
-          <UsageTable heading="按天" rows={data.days.map(row => ({ ...row, label: row.date }))} />
+          <UsageTable countLabel={source === 'chat' ? '轮次' : '版本数'} heading="按天" rows={data.days.map(row => ({ ...row, label: row.date }))} />
         </>}
     </section>
   )
@@ -95,7 +103,8 @@ function DailyUsageChart({ days, rows }: { days: number; rows: UsageSummary['day
   )
 }
 
-function UsageTable({ heading, rows }: {
+function UsageTable({ heading, rows, countLabel }: {
+  countLabel: string
   heading: string
   rows: (UsageSummary['models'][number] & { label: string } | UsageSummary['days'][number] & { label: string })[]
 }) {
@@ -108,7 +117,7 @@ function UsageTable({ heading, rows }: {
         <thead className="text-muted">
           <tr className="border-b border-border-light">
             <th scope="col">{heading === '按天' ? '日期' : '模型'}</th>
-            <th scope="col">轮次</th><th scope="col">输入 token</th>
+            <th scope="col">{countLabel}</th><th scope="col">输入 token</th>
             <th scope="col">输出 token</th>
             {showCached && <th scope="col" title="已记录的缓存 token，属于输入用量">缓存</th>}
             {showReasoning && <th scope="col" title="已记录的推理 token，属于输出用量">推理</th>}

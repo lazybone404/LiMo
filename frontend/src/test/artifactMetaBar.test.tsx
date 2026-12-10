@@ -164,3 +164,12 @@ describe('颜色 token 真实存在', () => {
     expect(missing).toEqual(['border'])
   })
 })
+
+
+it('产物分项保留零值，切换版本时不沿用旧用量', () => {
+  const { container, rerender } = render(<ArtifactMetaBar meta={meta({usage: {input: 100, output: 20, cached: 0, reasoning: 12}})} />)
+  expect(container.textContent).toContain('缓存 0')
+  expect(container.textContent).toContain('推理 12')
+  rerender(<ArtifactMetaBar meta={meta({version: 1})} />)
+  expect(container.querySelector('[data-meta-chip="usage"]')).toBeNull()
+})

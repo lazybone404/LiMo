@@ -42,6 +42,7 @@ def usage_record(
     config: dict | None = None,
     provider: str = "",
     model: str = "",
+    details: dict | None = None,
 ) -> dict:
     """一次生成的用量 → 自证头的 `generated.usage`（`{}` = 拿不到用量，不写这个键）。
 
@@ -54,6 +55,9 @@ def usage_record(
     if not p and not c:
         return {}
     rec: dict = {"input": p, "output": c}
+    for raw, label in (("cached_tokens", "cached"), ("reasoning_tokens", "reasoning")):
+        if details is not None and details.get(raw) is not None:
+            rec[label] = int(details[raw])
     price_in, price_out = prices_for(config, provider, model)
     if price_in is not None and price_out is not None:
         # 6 位小数：便宜模型（0.5 元/百万）一次几千 token 的金额在 0.001 量级，

@@ -359,6 +359,14 @@ class LLMService:
                 if _u is not None:
                     usage_total["prompt_tokens"] += getattr(_u, "prompt_tokens", 0) or 0
                     usage_total["completion_tokens"] += getattr(_u, "completion_tokens", 0) or 0
+                    for field, bucket in (("prompt_tokens_details", "cached_tokens"),
+                                          ("completion_tokens_details", "reasoning_tokens")):
+                        detail = getattr(_u, field, None)
+                        value = detail.get(bucket) if isinstance(detail, dict) else getattr(detail, bucket, None)
+                        if value is None and bucket == "cached_tokens":
+                            value = getattr(_u, "prompt_cache_hit_tokens", None)
+                        if value is not None:
+                            usage_total[bucket] = usage_total.get(bucket, 0) + int(value)
 
                 if not chunk.choices:
                     continue

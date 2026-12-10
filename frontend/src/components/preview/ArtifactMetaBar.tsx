@@ -56,6 +56,8 @@ export function ArtifactMetaBar({ meta, versions = [] }: ArtifactMetaBarProps) {
   const usage = meta?.usage
   const usageTitle = usage && ('该版本生成用量 · 输入 ' + usage.input.toLocaleString() +
     ' token · 输出 ' + usage.output.toLocaleString() + ' token' +
+    (usage.cached == null ? '' : ' · 已记录缓存 ' + usage.cached.toLocaleString()) +
+    (usage.reasoning == null ? '' : ' · 已记录推理 ' + usage.reasoning.toLocaleString()) +
     (usage.cost == null ? '' : ' · 估算金额 ¥' + usage.cost.toLocaleString('zh-CN', { maximumFractionDigits: 6 })))
   if (!chips.length) return null
 
@@ -80,6 +82,8 @@ export function ArtifactMetaBar({ meta, versions = [] }: ArtifactMetaBarProps) {
             <Icon size={11} className="shrink-0 text-disabled" />
             {c.key === 'usage' && <span className="font-medium">生成用量</span>}
             <span className={c.key === 'version' ? 'font-mono' : undefined}>{c.label}</span>
+            {c.key === 'usage' && usage?.cached != null && <span>· 缓存 {usage.cached.toLocaleString()}</span>}
+            {c.key === 'usage' && usage?.reasoning != null && <span>· 推理 {usage.reasoning.toLocaleString()}</span>}
           </span>
         )
       })}

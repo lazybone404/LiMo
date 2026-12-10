@@ -237,6 +237,10 @@ export async function getChatUsage(days: number, signal: AbortSignal): Promise<{
   return (await apiFetch(`${BASE}/chat/usage?days=${days}`, { signal })).json()
 }
 
+export async function getArtifactUsage(days: number, signal: AbortSignal): ReturnType<typeof getChatUsage> {
+  return (await apiFetch(`${BASE}/generation/usage?days=${days}`, { signal })).json()
+}
+
 // -- conversations --
 
 export interface ConvEntry {

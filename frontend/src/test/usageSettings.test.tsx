@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { getChatUsage } from '../api/chat'
+import { getChatUsage, getArtifactUsage } from '../api/chat'
 import { UsageSettings } from '../components/settings/UsageSettings'
 
-vi.mock('../api/chat', () => ({ getChatUsage: vi.fn() }))
+vi.mock('../api/chat', () => ({ getChatUsage: vi.fn(), getArtifactUsage: vi.fn() }))
 
 afterEach(() => vi.useRealTimers())
 
@@ -29,4 +29,19 @@ it('按时间范围绘制每日用量，缺失日期保留空位', async () => {
   await waitFor(() => expect(getUsage).toHaveBeenLastCalledWith(1, expect.any(AbortSignal)))
   expect(await screen.findByTitle('2026-12-10 · 输入 120 · 输出 30 token')).toBeInTheDocument()
   expect(screen.queryByTitle('2026-12-09 · 无用量记录')).not.toBeInTheDocument()
+})
+
+
+it('切换到产物统计后使用产物接口，并用版本数表示记录数量', async () => {
+  vi.mocked(getChatUsage).mockResolvedValue({ models: [], days: [] })
+  vi.mocked(getArtifactUsage).mockResolvedValue({
+    models: [{ provider: '', model: 'artifact-model', input: 200, output: 30, turns: 2, cost: null }],
+    days: [],
+  })
+  render(<UsageSettings />)
+  fireEvent.click(screen.getByRole('button', { name: '产物生成' }))
+  expect(await screen.findByRole('cell', { name: 'artifact-model' })).toBeVisible()
+  expect(screen.getAllByRole('columnheader', { name: '版本数' })).toHaveLength(2)
+  expect(getArtifactUsage).toHaveBeenCalledWith(7, expect.any(AbortSignal))
+  expect(screen.getByText(/删除产物后移出统计/)).toBeVisible()
 })

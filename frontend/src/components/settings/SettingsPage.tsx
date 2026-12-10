@@ -46,7 +46,7 @@ function TuneChip({ selected, onClick, children }: {
 const MENU = [
   { key: 'model', label: '模型 & 引擎', icon: Cpu },
   { key: 'plugins', label: '插件', icon: Puzzle },
-  { key: 'usage', label: '对话用量', icon: Info },
+  { key: 'usage', label: '用量统计', icon: Info },
   { key: 'auth', label: '平台认证', icon: Key },
   { key: 'proxy', label: '代理', icon: Globe },
   { key: 'agent', label: 'Agent 工具', icon: Wrench },

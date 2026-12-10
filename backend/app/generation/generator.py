@@ -182,7 +182,7 @@ class Generator:
                 tokens[key] = (tokens.get(key) or 0) + value
         return usage_record(
             tokens.get("prompt_tokens"), tokens.get("completion_tokens"),
-            config=self.config, provider=self._llm.provider, model=self._llm.model)
+            config=self.config, provider=self._llm.provider, model=self._llm.model, details=tokens)
 
     async def generate(
         self,
