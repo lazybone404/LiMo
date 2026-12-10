@@ -1,7 +1,6 @@
 """重排子系统的运行时编排 —— 「开关 → `app.state.rerank_search`」的**唯一一处**。
 
-形态与 `services/vector_runtime.py` 同源但简单得多：那边要管一个后台 worker 的
-启停与模型释放，这边只有一个无状态的编排对象。**共用同一条纪律**：
+向量检索另外管理索引 worker。重排运行时只切换搜索对象，模型由搜索对象跟踪使用情况。
 
 ⚠️ 为什么需要它：重排有**两个**启用来源 —— 应用启动，以及设置页在运行时打开开关。
 两处各写一遍判据，迟早分叉成「一边建了 `rerank_search`、另一边只写了配置」，
@@ -30,15 +29,7 @@ DEFAULT_ENGINE = "dashscope-rerank"
 def sync_rerank_runtime(app) -> dict:
     """按当前配置把重排子系统调到「该在的状态」。返回 `{enabled, reason}`。
 
-    幂等：启动时调一次、每次开关调一次。与 `sync_vector_runtime` 不同，这里
-    **没有需要重启的后台任务**，所以没有「策略变了要不要重启」那一层 ——
-    候选窗口是构造参数，每次调用都按当前配置重建一个 `RerankSearcher` 即可
-    （它没有状态，重建零成本）。
-
-    ⚠️ **`release()` 不在这里调**：`vector_runtime` 要放模型是因为本地 embedding
-    常驻几十 MB；重排引擎本轮只有云端一种形态，它不占本机内存。本地 reRank
-    插件（bge-reranker 数百 MB）将来若要接，释放策略应加在它自己的引擎侧，
-    而不是在这里分支 —— 判据同 `embedding_local.DEFAULT_IDLE_RELEASE` 住在引擎侧。
+    同一引擎复用搜索对象，从而保留进行中的查询和空闲计时。
     """
     cfg = (getattr(app.state, "config", None) or {}).get("search") or {}
 
@@ -56,8 +47,12 @@ def sync_rerank_runtime(app) -> dict:
         elif (blocked := _engine_precheck(engine)) is not None:
             result = _off(blocked)
         else:
-            app.state.rerank_search = RerankSearcher(
-                engine, candidates=cfg.get("rerank_candidates"))
+            current = getattr(app.state, "rerank_search", None)
+            if isinstance(current, RerankSearcher) and current.engine is engine:
+                current.set_candidates(cfg.get("rerank_candidates"))
+            else:
+                app.state.rerank_search = RerankSearcher(
+                    engine, candidates=cfg.get("rerank_candidates"))
             result = {"enabled": True, "reason": None}
 
     app.state.rerank_runtime = result
@@ -66,9 +61,34 @@ def sync_rerank_runtime(app) -> dict:
     return result
 
 
+async def update_rerank_runtime(app) -> dict:
+    previous = getattr(app.state, "rerank_search", None)
+    result = sync_rerank_runtime(app)
+    if previous is not app.state.rerank_search:
+        await _release_replaced_searcher(app, previous)
+    return result
+
+
+async def _release_replaced_searcher(app, previous) -> None:
+    if not isinstance(previous, RerankSearcher):
+        return
+
+    def still_unused() -> bool:
+        current = getattr(app.state, "rerank_search", None)
+        return current is None or current.engine is not previous.engine
+
+    await previous.release(still_unused=still_unused)
+
+
 def stop_rerank_runtime(app) -> None:
     """停机 / 测试收尾：摘掉编排对象。**不写配置**（这是临时状态，不是用户的决定）。"""
     app.state.rerank_search = None
+
+
+async def shutdown_rerank_runtime(app) -> None:
+    previous = getattr(app.state, "rerank_search", None)
+    stop_rerank_runtime(app)
+    await _release_replaced_searcher(app, previous)
 
 
 def _engine_precheck(engine) -> str | None:

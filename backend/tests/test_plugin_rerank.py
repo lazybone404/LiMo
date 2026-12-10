@@ -24,11 +24,13 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from app.core.registry import EngineRegistry
 from app.engines import plugin_loader as pl
+from app.services import rerank_runtime as rr, rerank_search as rs
 from app.engines.plugin_loader import (
     _peek_plugin_meta,
     _PluginRerankAdapter,
@@ -146,6 +148,62 @@ def make_adapter(tmp_path):
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def test_idle_release_exits_process_and_next_search_reloads(make_adapter, monkeypatch):
+    monkeypatch.setattr(rs, "EMBED_IDLE_RELEASE", 0.05)
+    adapter = make_adapter()
+
+    async def scenario():
+        searcher = rs.RerankSearcher(adapter)
+        documents = ["a", "bbb"]
+        assert (await searcher.rerank("查询", documents))[0] == [1, 0]
+        original_process = adapter._proc
+        assert original_process.poll() is None
+
+        await asyncio.to_thread(original_process.wait, timeout=5)
+        assert (await searcher.rerank("查询", documents))[0] == [1, 0]
+        assert adapter._proc is not original_process
+        assert adapter._proc.poll() is None
+
+    _run(scenario())
+
+
+def test_disabling_waits_for_active_search_and_exits_process(make_adapter, monkeypatch):
+    adapter = make_adapter()
+    monkeypatch.setattr(EngineRegistry, "_stores", {"rerank": {adapter.name: adapter}})
+    search = {"rerank_enabled": True, "rerank_model": adapter.name}
+    app = SimpleNamespace(state=SimpleNamespace(config={"search": search}))
+    rerank = adapter.rerank
+
+    async def scenario():
+        entered = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def pending_rerank(query, documents):
+            entered.set()
+            await finish.wait()
+            return await rerank(query, documents)
+
+        monkeypatch.setattr(adapter, "rerank", pending_rerank)
+        assert rr.sync_rerank_runtime(app)["enabled"]
+        active = asyncio.create_task(app.state.rerank_search.rerank("查询", ["a", "bbb"]))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        process = adapter._proc
+
+        search["rerank_enabled"] = False
+        disabling = asyncio.create_task(rr.update_rerank_runtime(app))
+        await asyncio.sleep(0)
+        assert app.state.rerank_search is None
+        assert not disabling.done()
+        assert process.poll() is None
+
+        finish.set()
+        assert (await active)[0] == [1, 0]
+        assert not (await disabling)["enabled"]
+        assert process.poll() is not None
+
+    _run(scenario())
 
 
 # ── 契约 ──

@@ -140,8 +140,7 @@ def test_幂等_连调两次结果一致(engine):
     obj = app.state.rerank_search
     second = rr.sync_rerank_runtime(app)
     assert first == second == {"enabled": True, "reason": None}
-    assert app.state.rerank_search is not obj, \
-        "每次同步都重建 —— RerankSearcher 无状态，重建零成本（注释里写了理由）"
+    assert app.state.rerank_search is obj, "配置同步应保留同一引擎的空闲计时和进行中的查询"
 
 
 def test_未配置时默认引擎名进原因(engine, monkeypatch):

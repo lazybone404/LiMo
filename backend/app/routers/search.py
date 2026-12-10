@@ -314,7 +314,7 @@ async def search_rerank_toggle(
     对象**（`get_config` 返回的正是它），先改内存再落盘。
     """
     ensure_trusted_request(request)
-    from app.services.rerank_runtime import sync_rerank_runtime
+    from app.services.rerank_runtime import update_rerank_runtime
 
     # 校验放锁外：引擎名不合法就一个字节都不写（错的是「性质」）
     if body.model is not None and EngineRegistry.get("rerank", body.model) is None:
@@ -330,9 +330,7 @@ async def search_rerank_toggle(
             s["rerank_candidates"] = max(1, int(body.candidates))
         save_config(config)
 
-    # ⚠️ `sync_rerank_runtime` 是**同步**函数（没有后台任务要 await），别照抄
-    # 向量那行加 `await` —— 那会得到「coroutine 对象 is not subscriptable」。
-    runtime = sync_rerank_runtime(request.app)
+    runtime = await update_rerank_runtime(request.app)
     return {"enabled": bool(runtime.get("enabled")), "reason": runtime.get("reason"),
             "status": _rerank_status(request)}
 

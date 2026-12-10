@@ -493,12 +493,14 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown():
-    """停掉后台任务：向量索引 worker + 任务队列。
+    """停止检索引擎与任务队列。
 
     具体的停法（`set()` 与 `cancel()` **两个都要**、以及为什么）住在
     `vector_runtime._stop_worker` 与 `JobQueue.stop`。
     """
+    from app.services.rerank_runtime import shutdown_rerank_runtime
     from app.services.vector_runtime import stop_vector_runtime
+    await shutdown_rerank_runtime(app)
     await stop_vector_runtime(app)
     queue = getattr(app.state, "job_queue", None)
     if queue is not None:

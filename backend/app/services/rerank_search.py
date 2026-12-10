@@ -33,6 +33,7 @@ import asyncio
 import time
 
 from app.core import logging as log
+from app.engines.plugin_loader import EMBED_IDLE_RELEASE
 
 #: 一次重排请求的超时（秒）。三个现存超时的刻度供参照：单条 query embedding 是
 #: `3.0`（一条短文本一次往返）、SDK 默认 HTTP 超时是 `300`（批处理级）、
@@ -72,6 +73,79 @@ class RerankSearcher:
         self._timeout = float(timeout)
         self._load_timeout = float(load_timeout)
         self._candidates = _clamp_candidates(candidates)
+        self._active = 0
+        self._closed = False
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._idle_cleanup: asyncio.TimerHandle | None = None
+
+    @property
+    def engine(self):
+        return self._engine
+
+    def set_candidates(self, candidates: int) -> None:
+        self._candidates = _clamp_candidates(candidates)
+
+    async def release(self, *, still_unused) -> None:
+        """等正在执行的查询完成，再释放已停用的模型。"""
+        self._closed = True
+        self._cancel_idle_cleanup()
+        await self._idle.wait()
+        release = getattr(self._engine, "release", None)
+        if release is not None:
+            await asyncio.to_thread(self._release_model, release, 0, still_unused)
+
+    def _cancel_idle_cleanup(self) -> None:
+        if self._idle_cleanup is not None:
+            self._idle_cleanup.cancel()
+            self._idle_cleanup = None
+
+    async def rerank(self, query: str,
+                     documents: list[str]) -> tuple[list[int], dict]:
+        if self._closed:
+            return list(range(len(documents))), {
+                "error": None, "candidates": len(documents), "applied": False,
+            }
+        release = getattr(self._engine, "release", None)
+        if release is None or len(documents) < 2:
+            return await self._rerank(query, documents)
+
+        self._cancel_idle_cleanup()
+        self._idle.clear()
+        self._active += 1
+        try:
+            return await self._rerank(query, documents)
+        finally:
+            self._active -= 1
+            if not self._active:
+                self._idle.set()
+                if not self._closed:
+                    self._schedule_idle_cleanup(release)
+
+    def _schedule_idle_cleanup(self, release) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + EMBED_IDLE_RELEASE
+
+        def on_idle() -> None:
+            # asyncio 的定时回调可能提前一个时钟刻度，插件会拒绝尚未到期的释放。
+            remaining = deadline - loop.time()
+            if remaining > 0:
+                self._idle_cleanup = loop.call_later(max(remaining, 0.01), on_idle)
+                return
+            self._idle_cleanup = None
+            asyncio.create_task(asyncio.to_thread(
+                self._release_model, release, EMBED_IDLE_RELEASE,
+                lambda: not self._active and not self._closed,
+            ))
+
+        self._idle_cleanup = loop.call_at(deadline, on_idle)
+
+    def _release_model(self, release, after_idle: float, can_release) -> None:
+        if can_release():
+            try:
+                release(after_idle=after_idle)
+            except Exception as exc:  # 第三方插件清理失败不能让开关保存失败。
+                log.warning("重排模型释放失败", model=self.model, err=str(exc)[:200])
 
     @property
     def model(self) -> str:
@@ -90,8 +164,8 @@ class RerankSearcher:
         """
         return self._candidates
 
-    async def rerank(self, query: str,
-                     documents: list[str]) -> tuple[list[int], dict]:
+    async def _rerank(self, query: str,
+                      documents: list[str]) -> tuple[list[int], dict]:
         """`documents` → `(新顺序的下标列表, 自证段)`。
 
         返回的列表长度**恒等于** `len(documents)`：引擎允许只给前 `top_n` 条
