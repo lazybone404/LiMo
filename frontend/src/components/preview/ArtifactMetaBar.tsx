@@ -43,7 +43,7 @@ const CHIP_TITLES: Record<MetaChipKey, string | undefined> = {
   chars: undefined,
   model: '生成模型',
   prompt: '生成提示词版本',
-  usage: '本次生成的 token 用量与折算金额（单价取自设置里的模型价格）',
+  usage: undefined,
 }
 
 export interface ArtifactMetaBarProps {
@@ -53,6 +53,10 @@ export interface ArtifactMetaBarProps {
 
 export function ArtifactMetaBar({ meta, versions = [] }: ArtifactMetaBarProps) {
   const chips = buildMetaChips(meta, versions)
+  const usage = meta?.usage
+  const usageTitle = usage && ('该版本生成用量 · 输入 ' + usage.input.toLocaleString() +
+    ' token · 输出 ' + usage.output.toLocaleString() + ' token' +
+    (usage.cost == null ? '' : ' · 估算金额 ¥' + usage.cost.toLocaleString('zh-CN', { maximumFractionDigits: 6 })))
   if (!chips.length) return null
 
   return (
@@ -68,12 +72,13 @@ export function ArtifactMetaBar({ meta, versions = [] }: ArtifactMetaBarProps) {
           <span
             key={c.key}
             data-meta-chip={c.key}
-            title={CHIP_TITLES[c.key]}
+            title={c.key === 'usage' ? usageTitle : CHIP_TITLES[c.key]}
             className="inline-flex items-center gap-1 h-[21px] pl-1.5 pr-2 rounded-md
                        border border-border-light text-[11px] leading-none text-dimmed
                        transition-colors hover:border-border-default hover:text-foreground"
           >
             <Icon size={11} className="shrink-0 text-disabled" />
+            {c.key === 'usage' && <span className="font-medium">生成用量</span>}
             <span className={c.key === 'version' ? 'font-mono' : undefined}>{c.label}</span>
           </span>
         )

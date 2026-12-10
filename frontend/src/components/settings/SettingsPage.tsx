@@ -14,6 +14,7 @@ import {
 import { useIngestPrefs, saveIngestPrefs } from '../../lib/ingest-prefs'
 import { THEME_PRESETS } from '../../lib/theme-presets'
 import { ArrowLeft, CheckCircle, Circle, Info, Cpu, Key, Globe, Settings, Wrench, Loader2, Palette, Puzzle } from 'lucide-react'
+import { UsageSettings } from './UsageSettings'
 import { ProviderSettings } from './ProviderSettings'
 import { PluginSettings } from './PluginSettings'
 import { SearchIndexCard } from './SearchIndexCard'
@@ -45,6 +46,7 @@ function TuneChip({ selected, onClick, children }: {
 const MENU = [
   { key: 'model', label: '模型 & 引擎', icon: Cpu },
   { key: 'plugins', label: '插件', icon: Puzzle },
+  { key: 'usage', label: '对话用量', icon: Info },
   { key: 'auth', label: '平台认证', icon: Key },
   { key: 'proxy', label: '代理', icon: Globe },
   { key: 'agent', label: 'Agent 工具', icon: Wrench },
@@ -306,6 +308,7 @@ export function SettingsPage({ onBack, initialTab = 'model' }: {
 
           {/* 插件 */}
           {tab === 'plugins' && <PluginSettings />}
+          {tab === 'usage' && <UsageSettings />}
 
           {/* 平台认证 */}
           {tab === 'auth' && (

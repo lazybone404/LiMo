@@ -53,8 +53,8 @@ def _merge_usage(sink: dict | None, usage) -> None:
                                ("completion_tokens_details", "reasoning_tokens")):
         details = g(usage, detail_key)
         if details:
-            v = g(details, bucket) or 0
-            if v:
+            v = g(details, bucket)
+            if v is not None:
                 sink[bucket] = sink.get(bucket, 0) + int(v)
 
 

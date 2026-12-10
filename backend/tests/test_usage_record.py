@@ -334,3 +334,23 @@ async def _main() -> None:
 if __name__ == "__main__":
     asyncio.run(_main())
     print('\nAll usage-record tests PASS')
+
+def test_chat_usage_history_preserves_prices_and_marks_incomplete_amount(tmp_path):
+    from app.storage import chat_usage
+
+    assert chat_usage.summary(tmp_path, 1) == {"models": [], "days": []}
+    known = {"provider": "p", "model": "paid", "input": 1000, "output": 200,
+             "cost": 0.004, "cached": 100, "reasoning": 50}
+    chat_usage.record(tmp_path, "first", known, 2, 10)
+    chat_usage.record(tmp_path, "first", known, 4, 20)
+    chat_usage.record(tmp_path, "second", {
+        "provider": "p", "model": "unknown", "input": 100, "output": 20,
+    }, None, None)
+    summary = chat_usage.summary(tmp_path, 7)
+    assert summary["models"][0] == {
+        "provider": "p", "model": "paid", "turns": 1, "input": 1000, "output": 200,
+        "cached": 100, "reasoning": 50, "cost": 0.004,
+    }
+    assert summary["models"][1]["cost"] is None
+    assert summary["days"][0]["turns"] == 2
+    assert summary["days"][0]["cost"] is None

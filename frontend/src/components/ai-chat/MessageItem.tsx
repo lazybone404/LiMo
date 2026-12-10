@@ -198,6 +198,14 @@ export function MessageItem({ msg, scale }: MessageItemProps) {
         {/* 操作栏 + 时间 */}
         <div className={`flex items-center gap-2 ${isUser ? 'justify-end' : ''}`}>
           {actions}
+          {msg.usage && (
+            <span className="text-[10px] text-muted" title={msg.usage.model}>
+              ↑{msg.usage.input.toLocaleString()} ↓{msg.usage.output.toLocaleString()}
+              {msg.usage.cached != null && ' · 缓存 ' + msg.usage.cached.toLocaleString()}
+              {msg.usage.reasoning != null && ' · 推理 ' + msg.usage.reasoning.toLocaleString()}
+              {msg.usage.cost == null ? '' : ' · ¥' + msg.usage.cost.toLocaleString('zh-CN', { maximumFractionDigits: 6 })}
+            </span>
+          )}
           {msg.date && <span className="text-[10px] text-disabled">{msg.date}</span>}
         </div>
       </div>

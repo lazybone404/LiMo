@@ -90,9 +90,9 @@ describe('ArtifactMetaBar', () => {
       />,
     )
     const chip = container.querySelector('[data-meta-chip="usage"]')
-    expect(chip?.textContent).toBe('↑12.3k ↓340 · ¥0.06')
+    expect(chip?.textContent).toBe('生成用量↑12.3k ↓340 · ¥0.06')
     expect(chip?.querySelector('svg')).not.toBeNull()
-    expect(chip?.getAttribute('title')).toBeTruthy()
+    expect(chip?.getAttribute('title')).toContain('输入 12,345 token · 输出 340 token')
   })
 
   it('⚠️ 用量缺失 → 不出现 usage 标签（历史产物不该显示「0 token」）', () => {

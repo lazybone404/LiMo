@@ -7,6 +7,8 @@ AgentRunner 核心循环不动，前端 API 完全兼容。
 
 import json
 import asyncio
+import sqlite3
+import uuid
 
 from fastapi import APIRouter, Request, Query, Depends
 from app.core.dependencies import (
@@ -29,6 +31,8 @@ from app.core import logging as log
 from app.core.chat_context import compute_budget, build_doc_context, trim_history
 from app.core.provider_defaults import provider_requires_api_key
 from app.core.token import estimate_tokens
+from app.core.pricing import prices_for, usage_record
+from app.storage import chat_usage
 from app.agent.tools import search_web, fetch_url
 from app.agent.tool_registry import ToolRegistry, ToolDef
 from app.agent.session import SessionManager
@@ -41,6 +45,11 @@ from app.services.markdown_sections import find_section, outline
 from app.services.query_rewrite import rewrite_queries
 
 router = APIRouter()
+
+
+@router.get("/chat/usage")
+def get_chat_usage(days: int = Query(7, ge=1, le=30), store=Depends(get_store)):
+    return chat_usage.summary(store.root, days)
 
 
 class ChatRequest(BaseModel):
@@ -676,12 +685,7 @@ async def chat_stream(
               hist_budget=hist_budget, limit=cc.get("history_limit", 0))
 
     # 模型价格（C4 费用显示；未配置则 None，前端不显示费用）
-    price_in = price_out = None
-    for m in config.get("enabled_models", []):
-        if m.get("id") == model_id:
-            price_in = m.get("price_in")
-            price_out = m.get("price_out")
-            break
+    price_in, price_out = prices_for(config, llm.provider, llm.model)
 
     # ── 保存用户消息（刷新不丢）──
     sessions.append_user_message(conversation_id, question, doc_refs=doc_ref_list or None)
@@ -699,6 +703,8 @@ async def chat_stream(
         # 追问补调的准入状态（判据见下方 `attempted`）
         saw_error = False
         cancelled = False
+        recorded_usage = None
+        event_id = uuid.uuid4().hex
         async with disconnect_watcher(request, cancel_event):
             try:
                 if compressed_count:
@@ -727,6 +733,21 @@ async def chat_stream(
                         # `done` 有四处发出（agent.py：取消 / 错误 / CancelledError / 正常走完），
                         # 只有「正常走完且未取消」才允许补调追问。
                         cancelled = bool(event.get("cancelled"))
+                        usage = event.get("usage") or {}
+                        recorded_usage = usage_record(
+                            usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                            config=config, provider=llm.provider, model=llm.model,
+                        )
+                        if recorded_usage:
+                            recorded_usage.update(provider=llm.provider, model=llm.model)
+                            for key in ("cached", "reasoning"):
+                                if f"{key}_tokens" in usage:
+                                    recorded_usage[key] = usage[f"{key}_tokens"]
+                            try:
+                                chat_usage.record(store.root, event_id, recorded_usage, price_in, price_out)
+                            except sqlite3.Error as exc:
+                                log.warning("对话用量写入失败", error=str(exc))
+                            event["usage"] = {**usage, "record": recorded_usage}
                     elif event["type"] == "server_context":
                         # 落盘供下一轮带回（本轮的 `append_assistant_message`），**同时**
                         # 推给前端：前端不解释它，只负责在 `toBackendMsg` 重建消息时原样
@@ -765,6 +786,7 @@ async def chat_stream(
                     follow_ups=follow_ups,
                     server_tool_calls=server_tool_calls or None,
                     annotations=annotations or None,
+                    usage=recorded_usage or None,
                 )
 
                 if attempted:

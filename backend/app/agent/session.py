@@ -100,6 +100,7 @@ class SessionManager:
         follow_ups: list[str] | None = None,
         server_tool_calls: list | None = None,
         annotations: list | None = None,
+        usage: dict | None = None,
     ) -> None:
         """追加 AI 回复到对话。扩展字段：doc_refs（引用文档）/ tool_calls（工具气泡）/
         thinking（思考段）/ follow_ups（追问建议，独立第二次调用的产物）/
@@ -117,6 +118,7 @@ class SessionManager:
             follow_ups=follow_ups,
             server_tool_calls=server_tool_calls,
             annotations=annotations,
+            usage=usage,
         )
         conv.setdefault("messages", []).append(msg.to_dict())
         conv["updated_at"] = datetime.now().isoformat()

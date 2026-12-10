@@ -16,6 +16,7 @@
  */
 import { create } from 'zustand'
 import { streamChat, listConversations, getConversation, rebuildConversationMessages, clearConversationContext, refreshFollowUps as refreshFollowUpsApi } from '../api/chat'
+import type { ChatUsage } from '../api/chat'
 import { getErrorMessage } from '../api/core'
 import { effectiveWebMode, loadChatPrefs, webModeOf } from '../lib/chat-prefs'
 import { VIEW_PART } from '../lib/tabRegistry'
@@ -79,6 +80,7 @@ export interface ChatMsg {
   docRefs?: DocRef[]
   /** 思考段（P5 后端 thinking 事件） */
   thinking?: string
+  usage?: ChatUsage
   /** assistant 的追问建议（开关开启时后端补调的产物；**不在 `content` 里**） */
   followUps?: string[]
   /** 追问建议生成失败的原因（非空 = 显式失败，不是「这轮没有」） */
@@ -171,12 +173,20 @@ const toBackendMsg = (m: ChatMsg) => ({
   ...(m.docRefs && m.docRefs.length ? { doc_refs: m.docRefs } : {}),
   ...(m.toolCalls && m.toolCalls.length ? { tool_calls: m.toolCalls.map(tc => ({ tool: tc.tool, display: tc.display, summary: tc.summary, sources: tc.sources })) } : {}),
   ...(m.thinking ? { thinking: m.thinking } : {}),
+  ...(m.usage ? { usage: m.usage } : {}),
   ...(m.followUps && m.followUps.length ? { follow_ups: m.followUps } : {}),
   // ⚠️ 深度联网的两个原始字段必须原样带回：漏一个，用户「编辑任意一条消息」之后
   // 模型就再也接不上上一轮读过的页面（`rebuild` 的四个调用点共用本函数）。
   ...(m.serverToolCalls && m.serverToolCalls.length ? { server_tool_calls: m.serverToolCalls } : {}),
   ...(m.annotations && m.annotations.length ? { annotations: m.annotations } : {}),
 })
+
+function sumUsage(messages: ChatMsg[]) {
+  return messages.reduce((total, msg) => ({
+    prompt: total.prompt + (msg.usage?.input ?? 0),
+    completion: total.completion + (msg.usage?.output ?? 0),
+  }), { prompt: 0, completion: 0 })
+}
 
 /** 当前活跃流式请求的 AbortController（同一时刻只允许一条流式） */
 let activeController: AbortController | null = null
@@ -232,7 +242,8 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
     const userMsg: ChatMsg = { id: nextMsgId(), role: 'user', content: text, date: now, docRefs: docRefs?.length ? docRefs : undefined }
     const botMsg: ChatMsg = { id: nextMsgId(), role: 'assistant', content: '', date: now, streaming: true }
     const base = trimToIndex === null ? s.messages : s.messages.slice(0, trimToIndex)
-    set({ messages: [...base, userMsg, botMsg], streaming: true, generating: true, statusText: '' })
+    set({ messages: [...base, userMsg, botMsg], streaming: true, generating: true, statusText: '',
+      lastUsage: null, totalUsage: sumUsage(base) })
 
     // docIds = 当前选中文档 + 本条引用（去重）——消息级引用，后端 _build_doc_context 已按 doc_ids 注入
     const currentDocId = useStore.getState().currentDocId
@@ -350,7 +361,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
         const last = msgs[msgs.length - 1]
         if (last && last.role === 'assistant' && last.streaming) {
           const next = [...msgs]
-          next[next.length - 1] = { ...last, streaming: false }
+          next[next.length - 1] = { ...last, streaming: false, usage: usage?.record }
           set({ messages: next })
         }
         endStreaming()
@@ -404,7 +415,8 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
       const s = get()
       if (s.streaming) return
       if (!id) {
-        set({ currentId: null, topic: '新对话', messages: [], streaming: false, generating: false, statusText: '' })
+        set({ currentId: null, topic: '新对话', messages: [], streaming: false, generating: false, statusText: '',
+        lastUsage: null, totalUsage: sumUsage([]) })
         return
       }
       try {
@@ -429,6 +441,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
               }))
             : undefined,
           thinking: m.thinking || undefined,
+          usage: m.usage,
           // 追问建议（落盘字段 `follow_ups` → 前端 `followUps`）。⚠️ 与 `toBackendMsg`
           // **成对**：一个负责「重建时丢」，一个负责「恢复时捡回来」，缺任一都是静默丢卡。
           followUps: m.follow_ups?.length ? m.follow_ups : undefined,
@@ -437,13 +450,15 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
           serverToolCalls: m.server_tool_calls?.length ? m.server_tool_calls : undefined,
           annotations: m.annotations?.length ? m.annotations : undefined,
         }))
-        set({ currentId: id, topic: c.title, messages, streaming: false, generating: false, statusText: '' })
+        set({ currentId: id, topic: c.title, messages, streaming: false, generating: false,
+          statusText: '', lastUsage: null, totalUsage: sumUsage(messages) })
       } catch { /* 组件层 toast */ }
     },
 
     newChat: () => {
       if (get().streaming) return
-      set({ currentId: null, topic: '新对话', messages: [], streaming: false, generating: false, statusText: '' })
+      set({ currentId: null, topic: '新对话', messages: [], streaming: false, generating: false, statusText: '',
+        lastUsage: null, totalUsage: sumUsage([]) })
     },
 
     sendMessage: (text, docRefs) => {
@@ -494,7 +509,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
       //    ⚠️ 本动作**不需要** await：它后面没有第二个写请求，不存在到达顺序问题。
       if (s.streaming) return
       const next = s.messages.filter(m => m.id !== msgId)
-      set({ messages: next })
+      set({ messages: next, totalUsage: sumUsage(next) })
       if (s.currentId) {
         rebuildConversationMessages(s.currentId, next.map(toBackendMsg)).catch(() => {
           // 后端同步失败不再静默吞错——本地已更新但可能未持久化

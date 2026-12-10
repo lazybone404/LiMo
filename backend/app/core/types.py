@@ -204,6 +204,7 @@ class ChatMessage:
     # `annotations` 同批带回（正文里的引用标记靠它对上来源）。
     server_tool_calls: list | None = None
     annotations: list | None = None
+    usage: dict | None = None
 
     def to_dict(self) -> dict:
         # ⚠️ **这是显式白名单**：不在下面的字段**在写盘那一刻被丢掉**，而症状与前端
@@ -223,6 +224,8 @@ class ChatMessage:
             d["server_tool_calls"] = self.server_tool_calls
         if self.annotations:
             d["annotations"] = self.annotations
+        if self.usage:
+            d["usage"] = self.usage
         return d
 
 

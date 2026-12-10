@@ -43,7 +43,7 @@ export interface StreamChatCallbacks {
   onCompressed?: (count: number) => void
   /** 每轮 token 用量（C4，done 事件携带；拿不到则不带） */
   onUsage?: (usage: { prompt_tokens?: number; completion_tokens?: number }) => void
-  onDone: (usage?: { prompt_tokens?: number; completion_tokens?: number }) => void
+  onDone: (usage?: UsageEvent) => void
   onError: (message: string) => void
   /**
    * 追问建议（`follow_up=1` 时后端在 `done` **之后**补推的事件）。
@@ -214,6 +214,29 @@ export function streamChat(
     })
 }
 
+export interface ChatUsage {
+  input: number
+  output: number
+  provider: string
+  model: string
+  cost?: number
+  cached?: number
+  reasoning?: number
+}
+
+type UsageEvent = { prompt_tokens?: number; completion_tokens?: number; record?: ChatUsage }
+type UsageSummaryRow = {
+  input: number; output: number; turns: number; cost: number | null
+  cached?: number | null; reasoning?: number | null
+}
+
+export async function getChatUsage(days: number, signal: AbortSignal): Promise<{
+  models: (UsageSummaryRow & { provider: string; model: string })[]
+  days: (UsageSummaryRow & { date: string })[]
+}> {
+  return (await apiFetch(`${BASE}/chat/usage?days=${days}`, { signal })).json()
+}
+
 // -- conversations --
 
 export interface ConvEntry {
@@ -227,6 +250,7 @@ export interface ConvMessage {
   /** ⚠️ 与后端 `routers/chat.py` 的落盘白名单、前端 `chatStore.ts::toBackendMsg` **三处同源** */
   tool_calls?: { tool: string; display: string; summary?: string; sources?: ChatSource[] }[]
   thinking?: string
+  usage?: ChatUsage
   /** assistant 的追问建议（**独立第二次调用**的产物，不在 `content` 里） */
   follow_ups?: string[]
   /**
@@ -278,7 +302,7 @@ export async function rebuildConversationMessages(
   id: string,
   messages: {
     id: string; role: string; content: string
-    doc_refs?: unknown; tool_calls?: unknown; thinking?: string; follow_ups?: unknown
+    doc_refs?: unknown; tool_calls?: unknown; thinking?: string; follow_ups?: unknown; usage?: ChatUsage
     /** 深度联网的原始协议字段（透传，不解释） */
     server_tool_calls?: unknown; annotations?: unknown
   }[],

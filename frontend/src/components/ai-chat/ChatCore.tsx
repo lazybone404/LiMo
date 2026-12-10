@@ -14,6 +14,7 @@ import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
 import { ResizeHandle } from '../ui/ResizeHandle'
 import { getErrorMessage } from '../../api/core'
+import { formatTokens } from '../../utils/token'
 import type { ChatScale } from './scale'
 
 interface ChatCoreProps {
@@ -49,6 +50,17 @@ export function ChatCore({
   const topic = useChatStore(st => st.topic)
   const messages = useChatStore(st => st.messages)
   const streaming = useChatStore(st => st.streaming)
+  const { prompt, completion } = useChatStore(st => st.totalUsage)
+  const conversationTokens = prompt + completion
+  const usageBreakdown = useMemo(() => {
+    let cached: number | undefined
+    let reasoning: number | undefined
+    for (const { usage } of messages) {
+      if (usage?.cached != null) cached = (cached ?? 0) + usage.cached
+      if (usage?.reasoning != null) reasoning = (reasoning ?? 0) + usage.reasoning
+    }
+    return { cached, reasoning }
+  }, [messages])
   const loadConversations = useChatStore(st => st.loadConversations)
   const openConversation = useChatStore(st => st.openConversation)
   const newChat = useChatStore(st => st.newChat)
@@ -165,7 +177,26 @@ export function ChatCore({
             ) : (
               <span className="text-disabled">未选中文档</span>
             )}
-            <span className="ml-auto truncate text-disabled">{currentTitle.slice(0, 24)}</span>
+            <span className="ml-auto min-w-0 truncate text-disabled">{currentTitle.slice(0, 24)}</span>
+            {conversationTokens > 0 && (
+              <details key={currentId} className="relative shrink-0 text-muted">
+                <summary className="cursor-pointer list-none rounded-md border border-border-light px-1.5 py-0.5 hover:text-foreground"
+                  aria-label="查看本会话累计用量">
+                  用量 {formatTokens(conversationTokens)}
+                </summary>
+                <dl className="absolute right-0 top-full z-20 mt-1 grid w-max grid-cols-[auto_auto] gap-x-4 gap-y-1 rounded-lg border border-border-light bg-elevated px-3 py-2 text-xs shadow-lg tabular-nums">
+                  <dt>累计输入</dt><dd className="text-right text-foreground">{prompt.toLocaleString()} token</dd>
+                  <dt>累计输出</dt><dd className="text-right text-foreground">{completion.toLocaleString()} token</dd>
+                  <dt>合计</dt><dd className="text-right font-medium text-foreground">{conversationTokens.toLocaleString()} token</dd>
+                  {usageBreakdown.cached != null && <>
+                    <dt>其中已记录缓存</dt><dd className="text-right">{usageBreakdown.cached.toLocaleString()} token</dd>
+                  </>}
+                  {usageBreakdown.reasoning != null && <>
+                    <dt>其中已记录推理</dt><dd className="text-right">{usageBreakdown.reasoning.toLocaleString()} token</dd>
+                  </>}
+                </dl>
+              </details>
+            )}
           </div>
 
           {/* 压缩提示（C3：更早消息已摘要） */}
