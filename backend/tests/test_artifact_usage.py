@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import date
 from types import SimpleNamespace
+import pytest
 
 from app.core.pricing import usage_record
 from app.core.transcript_meta import build_artifact_meta
@@ -10,7 +11,9 @@ from app.storage.store import markdown_version_path
 from app.llm import LLMService
 
 
-def test_summary_counts_versions_and_reads_only_headers(tmp_path):
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r\r\n"])
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_summary_counts_versions_and_reads_only_headers(tmp_path, ending, bom):
     class Store:
         def list_transcripts(self):
             return [{"id": "doc"}]
@@ -31,7 +34,7 @@ def test_summary_counts_versions_and_reads_only_headers(tmp_path):
             generated["usage"] = usage
         head = build_artifact_meta("notes", generated=generated)
         # Invalid UTF-8 in the body catches accidental whole-file reads.
-        path.write_bytes(('<!-- limo-meta ' + json.dumps(head) + ' -->\n').encode() + b'\xff')
+        path.write_bytes(bom + ('<!-- limo-meta ' + json.dumps(head) + ' -->' + ending).encode() + b'\xff')
     result = summary(Store(), 7)
     row = result["models"][0]
     assert row == {"provider": "", "model": "test", "input": 140, "output": 14,

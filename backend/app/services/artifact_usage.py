@@ -17,7 +17,8 @@ def summary(store, days: int) -> dict:
             path = markdown_version_path(folder, entry.get("mode", ""), entry.get("version", 0))
             try:
                 with path.open("rb") as stream:
-                    head = parse_artifact_meta(stream.readline().decode("utf-8-sig"))[0] or {}
+                    header = stream.readline().decode("utf-8-sig").rstrip("\r\n")
+                    head = parse_artifact_meta(header)[0] or {}
             except FileNotFoundError:
                 continue
             generated = head.get("generated") or {}
