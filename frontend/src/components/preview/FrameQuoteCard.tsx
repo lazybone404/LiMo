@@ -6,8 +6,10 @@ import { downloadBlob, sanitizeExportName } from '../../lib/download'
 interface QuoteSet {
   frameSize?: [number, number] | null
   hasLocalFrame: boolean
-  quotes: { index: number; time: number; text: string }[]
+  quotes: { index: number; time: number; endTime: number; text: string }[]
 }
+
+const timeLabel = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toFixed(1).padStart(4, '0')}`
 
 export function FrameQuoteCard({ id, title }: { id: string; title: string }) {
   const [open, setOpen] = useState(false)
@@ -22,11 +24,12 @@ export function FrameQuoteCard({ id, title }: { id: string; title: string }) {
 function QuoteEditor({ id, title }: { id: string; title: string }) {
   const base = `${BASE}/transcripts/${id}/frame-subtitle/quotes`
   const [data, setData] = useState<QuoteSet | null>(null)
-  const [selected, setSelected] = useState(0)
+  const [start, setStart] = useState(0)
+  const [end, setEnd] = useState(0)
   const [left, setLeft] = useState(0)
   const [right, setRight] = useState(0)
   const [error, setError] = useState('')
-  const [images, setImages] = useState<{ band: ImageBitmap; frame?: ImageBitmap } | null>(null)
+  const [images, setImages] = useState<{ bands: ImageBitmap[]; frame?: ImageBitmap } | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
@@ -43,58 +46,77 @@ function QuoteEditor({ id, title }: { id: string; title: string }) {
     setError('')
     const controller = new AbortController()
     const signal = controller.signal
-    let loaded: { band: ImageBitmap; frame?: ImageBitmap } | undefined
-    const load = async (kind: 'band' | 'frame') => {
-      const response = await apiFetch(`${base}/${selected}/${kind}`, { signal })
-      return createImageBitmap(await response.blob())
+    const loaded: { bands: ImageBitmap[]; frame?: ImageBitmap } = { bands: [] }
+    const load = async (index: number, kind: 'band' | 'frame') => {
+      const response = await apiFetch(`${base}/${index}/${kind}`, { signal })
+      const image = await createImageBitmap(await response.blob())
+      if (signal.aborted) { image.close(); return undefined }
+      return image
     }
-    void load('band').then(async band => {
-      const frame = data.hasLocalFrame && !signal.aborted ? await load('frame').catch(() => undefined) : undefined
-      if (signal.aborted) { band.close(); frame?.close(); return }
-      loaded = { band, frame }
+    void (async () => {
+      for (const quote of data.quotes.filter(quote => quote.index >= start && quote.index <= end)) {
+        const band = await load(quote.index, 'band')
+        if (!band) return
+        loaded.bands.push(band)
+      }
+      loaded.frame = data.hasLocalFrame && !signal.aborted ? await load(start, 'frame').catch(() => undefined) : undefined
+      if (signal.aborted) return
       setImages(loaded)
-    }).catch(err => { if (!signal.aborted) setError(getErrorMessage(err)) })
+    })().catch(err => {
+      loaded.bands.forEach(band => band.close())
+      loaded.frame?.close()
+      if (!signal.aborted) setError(getErrorMessage(err))
+    })
     return () => {
       controller.abort()
-      loaded?.band.close()
-      loaded?.frame?.close()
+      loaded.bands.forEach(band => band.close())
+      loaded.frame?.close()
     }
-  }, [base, data, selected])
+  }, [base, data, start, end])
 
   useEffect(() => {
     const el = canvas.current
     if (!images || !el) return
-    const { band, frame } = images
+    const { bands, frame } = images
     const [sourceW, sourceH] = data?.frameSize ?? (frame ? [frame.width, frame.height] : [16, 9])
     const scale = 1080 / Math.max(sourceW, sourceH)
     el.width = Math.round(sourceW * scale)
-    el.height = Math.round(sourceH * scale)
+    const baseHeight = Math.round(sourceH * scale)
+    const padding = Math.round(el.width * 0.045)
+    const gap = Math.max(8, Math.round(el.width * 0.012))
+    const tiles = bands.map(band => {
+      const x = Math.round(band.width * left / 100)
+      const cropped = Math.max(1, band.width - x - Math.round(band.width * right / 100))
+      const fit = Math.min((el.width - padding * 2) / cropped, baseHeight * 0.18 / band.height)
+      return { band, x, cropped, width: cropped * fit, height: band.height * fit }
+    })
+    const bandsHeight = tiles.reduce((sum, tile) => sum + tile.height, 0) + gap * (tiles.length - 1)
+    const mainH = frame ? baseHeight * 0.76 : 0
+    el.height = Math.ceil(Math.max(baseHeight, mainH + bandsHeight + padding * 2))
     const ctx = el.getContext('2d')
     if (!ctx) return
     const { width, height } = el
-    const padding = Math.round(width * 0.045)
     ctx.fillStyle = getComputedStyle(el).backgroundColor
     ctx.fillRect(0, 0, width, height)
     if (frame) {
-      const mainH = height * 0.76
       const fit = Math.min(width / frame.width, mainH / frame.height)
       const w = frame.width * fit
       const h = frame.height * fit
       ctx.drawImage(frame, (width - w) / 2, (mainH - h) / 2, w, h)
     }
-    const x = Math.round(band.width * left / 100)
-    const cropped = Math.max(1, band.width - x - Math.round(band.width * right / 100))
-    const fit = Math.min((width - padding * 2) / cropped, height * 0.18 / band.height)
-    const w = cropped * fit
-    const h = band.height * fit
-    ctx.drawImage(band, x, 0, cropped, band.height, (width - w) / 2,
-      frame ? height - h - padding : (height - h) / 2, w, h)
+    let y = frame ? height - bandsHeight - padding : (height - bandsHeight) / 2
+    for (const tile of tiles) {
+      ctx.drawImage(tile.band, tile.x, 0, tile.cropped, tile.band.height,
+        (width - tile.width) / 2, y, tile.width, tile.height)
+      y += tile.height + gap
+    }
   }, [data, images, left, right])
 
   const download = () => {
     canvas.current?.toBlob(blob => {
       if (!blob) { setError('无法导出金句卡'); return }
-      const result = downloadBlob(blob, `${sanitizeExportName(title)}-金句卡-${selected + 1}.png`)
+      const range = start === end ? `${start + 1}` : `${start + 1}-${end + 1}`
+      const result = downloadBlob(blob, `${sanitizeExportName(title)}-金句卡-${range}.png`)
       if (!result.ok) setError(result.error || '下载失败')
     })
   }
@@ -105,19 +127,37 @@ function QuoteEditor({ id, title }: { id: string; title: string }) {
   return (
     <div className="space-y-3 px-3 pb-3 text-sm">
       <label className="block">
-        <span className="mb-1 block">选择字幕</span>
-        <select value={selected} className="w-full rounded border border-border-light bg-surface p-1.5"
+        <span className="mb-1 block">开始节点</span>
+        <select value={start} className="w-full rounded border border-border-light bg-surface p-1.5"
           onChange={event => {
             setImages(null)
-            setSelected(Number(event.target.value))
+            const value = Number(event.target.value)
+            setStart(value)
+            setEnd(current => Math.max(current, value))
             setLeft(0)
             setRight(0)
           }}>
           {data.quotes.map(quote => (
-            <option key={quote.index} value={quote.index}>{Math.round(quote.time)} 秒 · {quote.text}</option>
+            <option key={quote.index} value={quote.index}>{timeLabel(quote.time)} · {quote.text}</option>
           ))}
         </select>
       </label>
+      <label className="block">
+        <span className="mb-1 block">结束节点</span>
+        <select value={end} className="w-full rounded border border-border-light bg-surface p-1.5"
+          onChange={event => { setImages(null); setEnd(Number(event.target.value)) }}>
+          {data.quotes.map(quote => (
+            <option key={quote.index} value={quote.index} disabled={quote.index < start}>
+              {timeLabel(quote.endTime ?? quote.time)} · {quote.text}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="rounded border border-border-light bg-surface p-2">
+        <p className="text-xs text-muted">截取范围 {timeLabel(data.quotes[start].time)} — {timeLabel(data.quotes[end].endTime ?? data.quotes[end].time)}，包含首尾共 {end - start + 1} 条字幕。</p>
+        <p aria-label="选中金句全文" className="mt-1 whitespace-pre-wrap">{data.quotes.slice(start, end + 1).map(quote => quote.text).join('\n')}</p>
+      </div>
+      <p className="text-xs text-muted">按字幕节点选择完整金句；导出时将范围内的字幕图按顺序拼合。左右裁剪应用于全部选中字幕图。</p>
       <div className="flex flex-wrap gap-x-4 gap-y-2">
         <label className="flex items-center gap-2">左侧裁剪 {left}%
           <input aria-label="左侧裁剪" className="min-w-0 accent-accent" type="range" min={0} max={45} value={left}

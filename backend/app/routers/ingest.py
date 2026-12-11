@@ -1506,7 +1506,9 @@ def get_frame_quotes(tx_id: str, store=Depends(get_store)):
     return {
         "frameSize": size,
         "hasLocalFrame": local_frame,
-        "quotes": [{"index": i, "time": line.get("t", line.get("start", 0)), "text": line["text"]}
+        "quotes": [{"index": i, "time": line.get("t", line.get("start", 0)),
+                    "endTime": line.get("until", line.get("end", line.get("t", line.get("start", 0)))),
+                    "text": line["text"]}
                    for i, line in enumerate(meta["lines"])],
     }
 
