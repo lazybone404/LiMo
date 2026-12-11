@@ -12,7 +12,7 @@
 | 后端 Python 文件 | 174 | `backend/app/**/*.py`，不含 `__pycache__`；adapters 10 / agent 8 / core 39 / engines 23 / generation 22 / llm 4 / routers 22 / services 34 / storage 5 / utils 6 / downloaders 1 |
 | 后端测试文件 | 155 | `backend/tests/test_*.py`，另有共享 `conftest.py` |
 | 前端 TS/TSX 文件 | 328 | 业务 198 / 测试 129 / `setup.ts` 1；CSS 另计 7 |
-| 文档 | 28 | `docs/*.md` |
+| 文档 | 27 | `docs/*.md` |
 | 后端 app 行数 | 52,712 | `wc -l` 累加 |
 | 后端测试行数 | 43,622 | 同上 |
 | 前端业务行数 | 39,484 | `src/**/*.ts(x)`，排除测试与 `setup.ts` |

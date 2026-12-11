@@ -6,7 +6,7 @@
 
 - 还没定要不要做的方向、以及等触发条件的重构 → [roadmap.md](roadmap.md)。
   roadmap 只留大方向与「继续这么长下去会变贵」的结构债，不排期。
-- 已经做完的记录 → roadmap 各域的 ✅ 行与 [CHANGELOG.md](CHANGELOG.md)。
+- 已经做完的记录 → git 历史与 [CHANGELOG.md](CHANGELOG.md)。
 
 ⚠️ 同一条只待在一个地方。 本文件与 roadmap 各写一份，等于两处各自记着「这件还没做」，
 做完时漏删一处，下个接手的人就会重复做一遍。
