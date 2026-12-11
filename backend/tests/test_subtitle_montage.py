@@ -71,7 +71,7 @@ def test_scene_cut_does_not_repeat_identical_adjacent_subtitle(tmp_path, monkeyp
     first = Image.new('RGB', (200, 20), 'black')
     ImageDraw.Draw(first).text((65, 2), 'same subtitle', fill='white')
     second = first.copy()
-    ImageDraw.Draw(second).rectangle((0, 0, 10, 20), fill='red')
+    ImageDraw.Draw(second).rectangle((0, 0, 10, 20), fill='#101010')
     monkeypatch.setattr(montage, 'media_info', lambda _: (30, 200, 100))
     monkeypatch.setattr(montage, 'detect_windows', lambda *a: [BandWindow(0, 30, .8, .95, False)])
     monkeypatch.setattr(montage, 'select_frames', lambda *a, **kw: iter([
@@ -94,3 +94,35 @@ def test_montage_frame_selection_preserves_different_subtitle_sentences(monkeypa
                                          200,100,asyncio.Event(),merge_growing=False))
     assert [(row.start,row.end) for row in result] == [(1,2),(2,3)]
     assert result[0].image.tobytes() != result[1].image.tobytes()
+
+@pytest.mark.parametrize('before,after', [
+    ('编程类在岗人数减少约27%', '编程类在岗人数减少约28%'),
+    ('可以删除这个文件', '不可以删除这个文件'),
+    ('结果是成功', '结果是失败'),
+])
+def test_dedup_keeps_changed_digits_negation_and_words(before, after):
+    import numpy as np
+    from PIL import ImageDraw
+    from app.services.frame_subtitle import _mask
+    masks = []
+    for text in [before, after]:
+        image = Image.new('RGB', (800, 48), 'black')
+        ImageDraw.Draw(image).text((20, 4), text, font=montage._font(30), fill='white')
+        masks.append(np.asarray(_mask(image)) > 30)
+    assert not montage._same_subtitle(*masks)
+
+
+def test_dedup_tolerates_scattered_noise_but_keeps_local_character_change():
+    import numpy as np
+    previous = np.zeros((30,600), dtype=bool)
+    # 等宽字形，模拟散布全句的少量压缩噪声。
+    for x in range(20,580,20):
+        previous[5:25,x:x+10] = True
+    noisy = previous.copy()
+    for x in range(20,580,20):
+        noisy[5,x] = False
+        noisy[25,x+1] = True
+    assert montage._same_subtitle(previous, noisy)
+    changed_digit = previous.copy()
+    changed_digit[10:20,101:105] = False
+    assert not montage._same_subtitle(previous, changed_digit)

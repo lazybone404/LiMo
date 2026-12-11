@@ -90,6 +90,21 @@ def saved_quote_montage(tx, root, meta, start_index, end_index, left=0, right=0)
     return montage_image(hero, bands, left=left, right=right)
 
 
+def _same_subtitle(previous, current):
+    """容忍分散的压缩噪声；一处集中的字形变化仍保留。"""
+    if previous is None or previous.shape != current.shape:
+        return False
+    changed, ink = current != previous, current | previous
+    if not np.any(ink) or np.count_nonzero(changed) > .03 * np.count_nonzero(ink):
+        return False
+    # 整句差异占比很小也可能只改了一个数字，按约一个字宽检查局部变化。
+    span = min(current.shape[1], max(1, current.shape[0]))
+    kernel = np.ones(span)
+    local_changed = np.convolve(changed.sum(axis=0), kernel, mode="valid")
+    local_ink = np.convolve(ink.sum(axis=0), kernel, mode="valid")
+    return not np.any(local_changed > .12 * np.maximum(local_ink, 1))
+
+
 def render_source_ranges(content, video, root):
     matches = list(SOURCE_RANGE_RE.finditer(content))
     if not matches:
@@ -127,15 +142,11 @@ def render_source_ranges(content, video, root):
                 bands, previous = [], None
                 for frame in frames:
                     band = frame.image
-                    # 场景切换可能把同一句拆成两条，仅合并中心文字几乎完全相同的相邻条。
-                    bits = np.asarray(_mask(band).crop((round(band.width * .2), 0,
-                                                       round(band.width * .8), band.height))) > 30
-                    same = (previous is not None and previous.shape == bits.shape
-                            and np.any(bits | previous)
-                            and np.count_nonzero(bits != previous) <= .005 * max(1, np.count_nonzero(bits | previous)))
-                    if not same:
+                    # 比较整条字幕带，不能为了排除背景而忽略两侧可能变化的文字。
+                    bits = np.asarray(_mask(band)) > 30
+                    if not _same_subtitle(previous, bits):
                         bands.append(band)
-                    previous = bits
+                        previous = bits
             else:
                 at = min(end, start + .75)
                 bands = transcript_bands(plan["segments"])
