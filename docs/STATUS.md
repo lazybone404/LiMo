@@ -1,7 +1,7 @@
 # LiMo 项目状态
 
 > 快照，不是规则。数据采集于 2026-12-11。
-> 版本: 0.5.43
+> 版本: 0.5.44
 > 设计决策见 [CLAUDE.md](../CLAUDE.md)，分层见 [architecture.md](architecture.md)，
 > 进度见 [roadmap.md](roadmap.md)。本文件只放可数的数字与目录，不抄设计说明。
 
