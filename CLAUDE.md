@@ -118,7 +118,7 @@ data-font="system|kaiti|wenkai|…" ← 阅读字体（5种，4系统+1web）
 | [plugins.md](docs/plugins.md) | 插件标准：六个模板 + 三类基类（含常驻子进程 NDJSON 协议）+ 开发 API + `precheck` + GitHub 安装 + 安全声明 | 开发 / 安装 / 调试插件 |
 | [frontend-patterns.md](docs/frontend-patterns.md) | 前端开发手册：状态管理 / 取消机制 / TaskPanel / 布局 / 主题轴 / `limo-block` / 十二种内容块 | 改前端任何东西；先读开头的「关键陷阱速查」 |
 | [export-pipeline.md](docs/export-pipeline.md) | 导出架构 / 两条路径 / Tab→内容映射 / PDF 导出 / 打印 CSS / 卡片骨架跟随 / 新增格式落点清单 | 改导出、新增 tab 或格式、改打印样式 |
-| [patterns.md](docs/patterns.md) | 关键模式 74 条：前端 #1-#8 / 后端 #9-#31 / 同源与成对判据 #32-#66 / CSS 宿主陷阱 #67-#71 / 字节读路径 #72 / 状态寿命判据 #73 / 新增长操作的五个落点 #74 | 写任何模块之前；查「这个坑踩过没有」 |
+| [patterns.md](docs/patterns.md) | 关键模式 76 条：前端 #1-#8 / 后端 #9-#31 / 同源与成对判据 #32-#66 / CSS 宿主陷阱 #67-#71 / 字节读路径 #72 / 状态寿命判据 #73 / 新增长操作的五个落点 #74 / 提示词 bump 判据 #75 / 不要用全局写法约束改 prompt #76 | 写任何模块之前；查「这个坑踩过没有」 |
 | [writing-style.md](docs/writing-style.md) | 注释与文档的写法：句子、标记、可检查的阈值 | 写注释或文档前；`check-all prose` 报红时 |
 | [constants-home.md](docs/constants-home.md) | 公共常量与判据的「家」：60 余处唯一真相源逐条列表 | 写新代码前先查；表里有的 import，不复制 |
 | [roadmap.md](docs/roadmap.md) | 方向与进度：按域分组的 ✅/🟡/❌ 清单 + 「规划中」的想法池 | 查「这个功能做了没有」「有没有人想过要做」。不是规则文件 |
@@ -127,7 +127,7 @@ data-font="system|kaiti|wenkai|…" ← 阅读字体（5种，4系统+1web）
 | [desktop-shell.md](docs/desktop-shell.md) | 桌面壳启动链路 / 就绪探测 / 启动失败屏 / 进程管理 / 加速键放行 / CORS / 应用内更新 | 改启动链路、失败屏、Tauri Rust 侧、更新链路 |
 | [AGENTS.md](AGENTS.md)（仓库根） | CLI + MCP 两条链：三层结构 / 改 CLI 的六条硬约束 / MCP 五节 / 门禁。⚠️ 与库内 `~/.limo/AGENTS.md` 读者不同 | 改 `limo_cli` / `mcp_server.py` / `/api/cli/*` / `QueryService` |
 | [对话协议.md](docs/对话协议.md) | 对话 SSE 事件协议 + 会话 CRUD API + 前端映射 | 改对话流式 / 会话管理 |
-| [prompts-inventory.md](docs/prompts-inventory.md) | 全部 LLM 提示词清单 + 审视点 + 温度参数速查 + PromptComposer 标签 + Agent SSE | 审视 / 优化 prompt |
+| [prompts-inventory.md](docs/prompts-inventory.md) | 自动生成的提示词文本与位置：源码字面量、Agent prompt 文件、运行时构建器、温度表 | 审视 / 优化 prompt；改完 prompt 后重新生成 |
 | [AGENT-ONBOARDING.md](docs/AGENT-ONBOARDING.md) | 上手教程：从零跑通 → 架构 → 注册表 → 数据流 → 打包 → 门禁 → 调试 | 新 agent 快速上手 |
 | [user-scenarios.md](docs/user-scenarios.md) | 10 个用户场景及实现状态 | 理解产品需求 |
 | [qianwen-models.md](docs/qianwen-models.md) | 千问平台模型速查（文本 / OCR / ASR），含价格 | 配模型 / 选引擎 |
@@ -321,9 +321,12 @@ bash scripts/check-all            # 全部九项（后端 68s / 2041 用例，�
 bash scripts/check-all frontend   # 只改前端时（tsc + lint + vitest）
 bash scripts/check-all backend    # 只改后端时（pytest）
 bash scripts/check-all cli        # 只改 limo_cli / QueryService 时（16 项契约）
-bash scripts/check-all docs       # 只改文档时（「第 N 节」交叉引用，约 0.2s）
+bash scripts/check-all docs       # 只改文档时（「第 N 节」交叉引用 + 提示词清单是否过期）
 bash scripts/check-all prose      # 只改注释或文档时（新增正文的标记密度，约 0.1s）
 bash scripts/check-all quick      # 约 5s，仅 tsc + lint
+
+python scripts/gen-prompts-inventory.py          # 改完 prompt 后重新生成 docs/prompts-inventory.md
+python scripts/gen-prompts-inventory.py --check  # 只比对，文档过期时 exit 1
 ```
 
 `quick` 是唯一不构成验证的一层。它只看得到类型和 lint 能看见的东西。2026-10 那轮 25 项审计发现里，没有一项是它抓到的，全是静默失效、同源漂移和死代码，必须跑起来才现形。不要拿它的绿当「没问题」。
@@ -653,17 +656,19 @@ FastAPI 依赖注入在 `app/core/dependencies.py`，提供 `get_store`、`get_c
 - 并发安全有两处。Store 用 `threading.Lock` 防 RMW 竞态；engine 用 `copy.copy()` 防 api_key 串用。
 - 安全加固包括 path traversal 防护、上传 2GB 预检和 SSRF 防护。SSRF 由 `url_security` 共享校验，5 个下载入口全部加固。
 
-## 关键模式（74 条）
+## 关键模式（76 条）
 
 完整内容在 [docs/patterns.md](docs/patterns.md)，那里是实现中易错的关键约束，新增代码必须遵守。本文件只留指路。
 
-模式分三组，后面有两条补录。前端 #1 到 #8 讲状态、取消和任务；后端 #9 到 #31 讲并发、配置、日志和异步；同源与成对判据 #32 到 #66 是最容易踩的一组，包括成对逻辑必须同源、判据要自证有区分力、能力存在不等于该路径在用、延后提交的 pending 必须有人消费。
+模式分三组，后面是若干补录。前端 #1 到 #8 讲状态、取消和任务；后端 #9 到 #31 讲并发、配置、日志和异步；同源与成对判据 #32 到 #66 是最容易踩的一组，包括成对逻辑必须同源、判据要自证有区分力、能力存在不等于该路径在用、延后提交的 pending 必须有人消费。
 
 #67 是 CSS 宿主环境陷阱。祖先的 `backdrop-filter` 会创建包含块，把 `fixed` 后代锁进面板，所以对话框要 Portal 到 body；`absolute` 锚在按钮上的下拉不能 Portal，会失去定位基准，改用 document 监听，例外写在条目末尾。#68 把手写节号当成第二真相源，交给 `docs` 门禁做机器校验。
 
 #69 到 #71 是 CSS 层三条。计算值继承要求 `var()` 派生在每个会被设置属性的元素上重跑；暗色是屏幕概念，`prefers-color-scheme` 与 `@media print` 不互斥，暗色块要包在 `@media screen` 里，不要维护还原表；测试解析嵌套 CSS 时，`@media` 会让判据恒为 -1 而不报错。
 
 #72 是字节读路径。`bytes.decode()` 不会替你做 `Path.read_text()` 做的剥 BOM 和归一 CRLF，而产物自证头的判据就在首行上，少做一步头就静默消失。#73 是长操作状态的寿命判据：组件卸载之后，这份状态还能从哪里读回来？答不上来就说明它住在 `useState` 里，而操作在后台照常推进。#74 是新增长操作的五个步骤：判断该不该进、注册 kind、提交方、面板、结果补偿。前三步做完，任务能跑也能显示，结果仍然接不回来。
+
+#75 与 #76 是提示词侧的两条。#75 的判据是同一个输入会不会得到不同输出，会就 bump `PROMPT_VERSION`；对话侧 prompt 与参数不算，指纹测试只负责让忘记同步变响。#76 说不要用「每一节都要怎么写」这类全局约束改 prompt，三条撤回的先例与替代判据都在条目里。
 
 模式里的 `#NN` 交叉引用一律指 [docs/patterns.md](docs/patterns.md)。
 

@@ -974,7 +974,7 @@ ExportMenu 从客户端 store 读数据（即时），ExportPanel 把 tab 名发
 | 5 | 预览渲染 | `MarkerContent.tsx` 加分支（证据块是 `<details>`，其余九种是 `<div class="md-block">`）；`blocks.css` 加样式 + `[data-marker-decor="off"]` 归零规则（新增 type 漏写归零规则不报错，只是那一种永远带装饰） |
 | 6 | 共享 fixture | `limo-blocks.json` 的 `meta` 加集合字段与关系断言 + 至少一条用例（既有守卫强制「白名单每类型必须有用例」）；线性化另设 `evidence-linearize.json` |
 | 7 | 测试 | 解析/编号/幂等/零回归（无该类型时逐字节不变）+「关掉装饰后内容仍在 DOM」+ `blocks_present` 变化的影响 |
-| 8 | 文档 | 本文档 + CHANGELOG + CLAUDE.md + prompts-inventory §13 |
+| 8 | 文档 | 本文档 + CHANGELOG + CLAUDE.md + `generation/prompts/__init__.py` 的 `PROMPT_VERSION` 注释 |
 
 ### 新增导出格式（以 2026-09-21 的 Word 为例）
 

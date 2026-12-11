@@ -19,7 +19,7 @@ from .notes_styles import (
 # ⚠️ **任何会影响输出的 prompt 文本变动都要 bump**：`generation/prompt.py` 的模板串、
 # `prompts/notes_styles.py` 的风格定义、`prompt.py::get_chart_format` 的图表规范。
 # 不 bump 的后果是产物自称的版本与实际用的 prompt 对不上，而「凭哪版提示词生成的」
-# 正是自证四条里第②条的核心。bump 纪律见 docs/prompts-inventory.md。
+# 正是自证四条里第②条的核心。bump 判据见 docs/patterns.md #75。
 #
 # 从 "1" 起，且**不给历史产物补**：2026-10-04 之前的产物没有头，按「无头 ≠ 损坏」
 # 处理（`parse_artifact_meta` → `(None, False)`）。把历史产物一律标成 "1" 是不诚实的
@@ -237,7 +237,7 @@ from .notes_styles import (
 #     里的加粗片段收成关键词标签，规范写清**用途**（谁在用）与**数量**（每节 1–3 个），
 #     最后才是禁令。**只入 notes** —— polished 是忠实整理，让它自己挑关键词就违约了。
 #     ⚠️ 这条的写法是本轮定下的模板：说用途、不说全局写法，见
-#     `docs/prompts-inventory.md` 的 12.4「已撤回的规范」。
+#     `docs/patterns.md` #76「不要用全局写法约束改 prompt」。
 #   · 同日撤回一条「每节首段」规范（`get_section_lead_format`）：实测首句以冒号结尾的
 #     比例 24% → 28%，没有降下来；其中一版还把整篇推成要点列表。说明写在上面那份文档里。
 #   · 精简（用户要求，2026-11-08）：
@@ -271,7 +271,8 @@ from .notes_styles import (
 #   · **撤回 "25" 的长度门控**，恢复无条件注入。理由：门控的前提是「加粗服务于折叠
 #     的主题档」，而用户口径是「加粗就是这一段的关键字，或者读者需要着重看的东西」——
 #     加粗是阅读强调，不依附于折叠。（两篇短文实测：去掉规范后加粗数 -39% / -25%，
-#     但加粗词从术语漂成了短句片段，见 `docs/prompts-inventory.md` 的 §2.1。）
+#     但加粗词从术语漂成了短句片段，见 `generation/prompt.py::get_emphasis_format()`
+#     的注释与 docs/patterns.md #76。）
 #   · 规范文本重写：**只说它是什么**，删掉「每节 1–3 个」「不要整句」「保留字不要
 #     加粗」等数量与形状约束 —— 留给模型按内容判断。保留的只有用途句（2026-11-07 的
 #     塌陷正是因为删了它：只有禁令时尼采那篇加粗 43 → 1、引用块 16 → 24）。
@@ -294,7 +295,7 @@ PROMPT_VERSION = "32"
 # 2026-11-13（`d71afb0` 加「平实」风格档）：只更新本值，**不 bump `PROMPT_VERSION`**。
 #   `COMMON_NOTE_STYLES` 里新增的是**新键** `factual`，默认档仍是 plain，其余四档的
 #   文本一个字未动 —— 任何用户在当前选择下真正发给模型的 prompt 都不变。判据与
-#   `docs/prompts-inventory.md` §15（抽词 prompt 不 bump）同一条：看**产物变了没有**，
+#   docs/patterns.md #75（不 bump 的判据）同一条：看**产物变了没有**，
 #   不是看「动了几段 prompt」。⚠️ 那次是 `d71afb0` 先漏了本值、下一个提交才补上，
 #   指纹在这里红过一次，说明它确实拦得住人。
 PROMPT_FINGERPRINT = "f4a47b04"

@@ -3,10 +3,10 @@ PromptComposer — 模块化 Prompt 构建器
 
 所有 LLM prompt 通过分节标签组装，而非扁平拼接。
 
-标签语义 —— **与 `docs/prompts-inventory.md` 附录 C 同序同措辞**。这是一份表的两处
-呈现（附录 C 还多一列「出现位置」），改动要同步；各自演进的结果是「读 docstring 的
-人以为标签只有 8 个」（此处曾漏列 `<output_language>` / `<reference_texts>`，且把
-`<role>` 写成「角色定义 + 语言要求」——语言早在 P0-2 就拆成了独立的节）：
+标签语义以本表为准。这是唯一清单，`docs/prompts-inventory.md` 由脚本从源码生成，
+不再抄这份表；此前两处各存一份，docstring 漏列了 `<output_language>` /
+`<reference_texts>`，还把 `<role>` 写成「角色定义 + 语言要求」（语言早在 P0-2
+就拆成了独立的节）：
 
   <role>                  纯角色定义（不含语言要求）
   <task>                  任务目标 + 核心原则

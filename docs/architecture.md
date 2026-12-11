@@ -321,7 +321,7 @@ polished_mv, notes_mv = await gen.generate_both(
 
 ### 参考文件
 
-生成笔记时可以注入参考资料，比如评论区观点。流式 GET 传不了大 JSON，所以先用 `POST /api/references` 把内容暂存到内存，TTL 20 分钟，返回一个短 id。生成时传 `reference_ids`，路由层的 `_resolve_reference_texts` 把它转回内容，只注入 notes 的 `<reference_texts>` section，位置在 user_request 之前。标签清单见 [prompts-inventory.md](prompts-inventory.md)。
+生成笔记时可以注入参考资料，比如评论区观点。流式 GET 传不了大 JSON，所以先用 `POST /api/references` 把内容暂存到内存，TTL 20 分钟，返回一个短 id。生成时传 `reference_ids`，路由层的 `_resolve_reference_texts` 把它转回内容，只注入 notes 的 `<reference_texts>` section，位置在 user_request 之前。标签清单见 [`generation/prompts/common.py`](../backend/app/generation/prompts/common.py) 的模块文档。
 
 暂存实现在 `core/reference_store.py`，是进程内存里的 dict。过期项要全表清理，不能按入参惰性清理：前端一次只持有一个 id，换一次文件就换一个 id，旧 id 再也不会出现在查询里。再加条目数和总量两道闸门，分别是 32 条和 32MB。重启即清空，不落盘。
 

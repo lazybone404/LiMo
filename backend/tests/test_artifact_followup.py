@@ -669,8 +669,9 @@ def test_自证头里记录followup格式项():
     """⚠️ 已知并有意的副作用：`format_list` 整份进了自证头的 `params.formats`。
 
     它确实是登记在案的格式项，故**接受**；但这意味着读自证头的人可能以为
-    「模型被要求产出追问」。文档上写明「登记但零注入」（prompts-inventory §9.6），
-    本用例把这条副作用钉住 —— 将来若被过滤掉，会在这里红，而不是悄悄改变语义。
+    「模型被要求产出追问」。`generation/prompt.py` 的 `AVAILABLE_OPTIONS` 注释写明
+    「登记但零注入」，本用例把这条副作用钉住，将来若被过滤掉，会在这里红，
+    而不是悄悄改变语义。
     """
     _mk_doc("fu_meta", "自证头", "一篇普通网页的正文。")
     client.post("/api/generate/fu_meta",

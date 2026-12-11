@@ -9,8 +9,8 @@
 # 自身站得住」的最低成本检查：
 #
 #   frontend/**            → scripts/check-all quick（tsc -b + oxlint，约 7s）
-#   backend/**/*.py        → compileall 语法检查（毫秒级）
-#   任何 *.md              → scripts/check-all docs（「第 N 节」交叉引用，约 0.2s）
+#   backend/**/*.py        → compileall 语法检查 + 提示词清单是否过期（毫秒级）
+#   任何 *.md              → scripts/check-all docs（引用 + 提示词清单，约 0.3s）
 #   任何 *.md / *.py / *.ts / *.tsx → check-all prose（新增正文的标记密度，约 0.1s）
 #
 # ## 它刻意不管什么
@@ -68,7 +68,7 @@ done <<< "$STAGED"
 
 RUNS=""
 [ "$FE" = 1 ] && RUNS="quick"
-[ "$BE" = 1 ] && RUNS="${RUNS:+$RUNS + }语法"
+[ "$BE" = 1 ] && RUNS="${RUNS:+$RUNS + }语法 + 提示词清单"
 [ "$MD" = 1 ] && RUNS="${RUNS:+$RUNS + }文档引用"
 [ "$PROSE" = 1 ] && RUNS="${RUNS:+$RUNS + }写作风格"
 echo "[commit-gate] 已暂存 $(printf '%s\n' "$STAGED" | wc -l | tr -d ' ') 个文件 → ${RUNS:-无代码检查}"
@@ -107,6 +107,12 @@ if [ "$BE" = 1 ]; then
     # 而全量 compileall 会把没改过的模块一起扫一遍，没有意义。
     # shellcheck disable=SC2086  # BE_FILES 是刻意用空格拼的路径表
     if ! "$PY" -m compileall -q $BE_FILES; then
+      FAIL=1
+    fi
+    # 提示词文本一变，docs/prompts-inventory.md 就可能过期。--check 只比对不写，
+    # 失败时按提示重新生成即可。放在这里而不是 docs 层，是为了让「只改了后端
+    # prompt、没碰任何 md」的提交也拦得住。
+    if ! "$PY" "$ROOT/scripts/gen-prompts-inventory.py" --check; then
       FAIL=1
     fi
   else

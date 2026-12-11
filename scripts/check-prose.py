@@ -8,6 +8,7 @@
 - ⚠️：每千字符不超过 2 个；不足 300 字符的片段最多 1 个
 
 只检查「新增行」，存量文件的旧写法不会让提交失败。存量密度用 --report 查看。
+文件头声明「不要手工编辑」的生成物整份跳过，见 is_generated()。
 
 用法：
 
@@ -127,11 +128,27 @@ def git_diff(mode: str) -> str:
     return proc.stdout
 
 
+def is_generated(path: str) -> bool:
+    """生成物不适用人写的文风规则。
+
+    判据是文件头自己声明了「不要手工编辑」与「生成」。这类文件里的加粗、破折号
+    往往来自被抄进来的源码或 prompt 文本，改它等于改生成器或源文件，不该在
+    提交时拦人。
+    """
+    try:
+        head = open(path, encoding="utf-8", errors="replace").read(400)
+    except OSError:
+        return False
+    return "不要手工编辑" in head and "生成" in head
+
+
 def check(mode: str) -> int:
     files = parse_diff(git_diff(mode))
     failed = 0
     for path, lines in files.items():
         if not path.endswith(DOC_SUFFIXES + CODE_SUFFIXES):
+            continue
+        if path.endswith(DOC_SUFFIXES) and is_generated(path):
             continue
         text = "\n".join(lines)
         problems = judge(text)

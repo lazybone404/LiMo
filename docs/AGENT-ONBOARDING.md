@@ -32,7 +32,7 @@ LiMo（沥墨），知识管理系统。输入 URL/文本/文件 → 适配器�
 | [architecture.md](architecture.md) | 六层分层架构 + 每层模块职责 | 理解模块边界 |
 | [frontend-patterns.md](frontend-patterns.md) | 前端状态管理/取消机制/TaskPanel | 改前端状态/任务 |
 | [export-pipeline.md](export-pipeline.md) | 导出两路径 + tabRegistry/contentSources | 改导出/tab |
-| [prompts-inventory.md](prompts-inventory.md) | 全部 LLM prompt 清单 + 审视点 | 改 prompt |
+| [prompts-inventory.md](prompts-inventory.md) | 自动生成的提示词文本与位置 | 改 prompt |
 | [plugins.md](plugins.md) | 插件契约/安装/发布 | 做插件 |
 | [对话协议.md](对话协议.md) | Agent SSE 事件流 + 对话 REST 契约 | 改对话 |
 | [BUILD.md](BUILD.md) | 打包步骤（PyInstaller + Tauri） | 打包 |
@@ -534,7 +534,7 @@ bash scripts/check-cli 9        # 只跑第 9 项（调试用）
 | 症状 | 排查 |
 |------|------|
 | 生成无输出/超时 | `reasoning_effort` 高 → 思考静默 90s+（chunk 超时 150s 容忍）；polished 传 `"low"` |
-| 提示词没生效 | 查 `prompts-inventory.md` prompt 位置（XML 分节标签） |
+| 提示词没生效 | 查 `prompts-inventory.md` 的文本与运行时构建器，再看 `generation/prompts/common.py` 的 XML 分节标签 |
 | 模型能力不对 | `resolve_model()` 是唯一入口；多模态由 `_PROVIDER_IMAGE_RULES` 自动检测 |
 | 对话上下文 | `context_window` 四层解析（用户 > 预设 > 默认表 > 32k），预算 = ×0.7 |
 

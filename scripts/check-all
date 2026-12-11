@@ -7,7 +7,7 @@
 #   bash scripts/check-all frontend     # 前端 tsc + lint + vitest
 #   bash scripts/check-all cli          # CLI 契约（scripts/check-cli）
 #   bash scripts/check-all mcp          # MCP 服务端契约（scripts/check-mcp，约 2s）
-#   bash scripts/check-all docs         # 文档交叉引用（scripts/check-doc-refs.py）
+#   bash scripts/check-all docs         # 文档交叉引用 + 提示词清单是否过期
 #   bash scripts/check-all prose        # 新增正文的写作风格（scripts/check-prose.py）
 #   bash scripts/check-all search       # 检索质量（字面层，约 1s）
 #
@@ -119,6 +119,13 @@ stage_docrefs(){
   [ -n "$PY" ] || { echo "找不到 Python 解释器（可用 LIMO_PY=... 指定）"; return 2; }
   "$PY" "$ROOT/scripts/check-doc-refs.py"
 }
+# 提示词清单由脚本从源码生成，--check 只比对不写文件。它守的是「改了 prompt
+# 却没重新生成文档」，与文档引用是两件事，合并在 docs 层里跑因为两者都是
+# 文档域的问题，且都只要 0.1 秒。
+stage_prompts_inventory(){
+  [ -n "$PY" ] || { echo "找不到 Python 解释器（可用 LIMO_PY=... 指定）"; return 2; }
+  ( cd "$ROOT" && "$PY" scripts/gen-prompts-inventory.py --check )
+}
 # 写作风格只检查新增行。存量文件的旧写法不会让提交失败，否则第一次启用就要
 # 先把全仓 3 千处破折号改完。单独想看工作区改动用 check-prose.py --changed。
 stage_prose(){
@@ -163,6 +170,7 @@ case "$TARGET" in
     ;;
   docs)
     run_stage "check-doc-refs" stage_docrefs
+    run_stage "提示词清单" stage_prompts_inventory
     ;;
   prose)
     run_stage "check-prose" stage_prose
@@ -179,6 +187,7 @@ case "$TARGET" in
     run_stage "check-cli"           stage_cli
     run_stage "check-mcp"           stage_mcp
     run_stage "check-doc-refs"      stage_docrefs
+    run_stage "提示词清单"           stage_prompts_inventory
     run_stage "check-prose"         stage_prose
     ;;
   *)
