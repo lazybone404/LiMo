@@ -115,7 +115,7 @@ def detect_windows(path: Path, duration: float, width: int, height: int, cancel,
     sample = []
     profiles = []
     text_rows = []
-    for frame in _frames(path, (sample_w, sample_h), 1, cancel, gray=True):
+    for frame in _frames(path, (sample_w, sample_h), 1, cancel, gray=True, length=duration):
         center = np.asarray(frame)[:, sample_w // 4:3 * sample_w // 4]
         sample.append(center)
         blurred = np.asarray(Image.fromarray(center).filter(ImageFilter.GaussianBlur(1.3)))
@@ -176,8 +176,10 @@ def _grows(previous, current) -> bool:
             (abs(x - a) <= 9 or abs((x + z) - (a + c)) <= 15))
 
 
-def select_frames(path: Path, window: BandWindow, width: int, height: int, cancel
+def select_frames(path: Path, window: BandWindow, width: int, height: int, cancel,
+                  *, merge_growing: bool = True
                   ) -> Iterator[SubtitleFrame]:
+    """OCR 可合并逐字增长；拼图保留文字变化，避免相似句被缩略指纹吞并。"""
     scale = min(1, 960 / max(width, height))
     size = max(16, round(width * scale)), max(16, round(height * scale))
     top = round(window.top * size[1])
@@ -188,10 +190,14 @@ def select_frames(path: Path, window: BandWindow, width: int, height: int, cance
                                      length=window.end - window.start)):
         crop = frame.crop((0, top, size[0], bottom))
         mask = _mask(crop)
-        bits = _fingerprint(mask)
+        bits = (_fingerprint(mask) if merge_growing else
+                np.asarray(mask.crop((round(size[0] * .2), 0, round(size[0] * .8), mask.height))) > 30)
         box = mask.getbbox()
-        same = previous is not None and np.count_nonzero(bits != previous) <= 10
-        if not same and not _grows(previous_box, box):
+        tolerance = 10
+        if not merge_growing:
+            tolerance = .005 * max(1, np.count_nonzero(bits | previous)) if previous is not None else 0
+        same = previous is not None and np.count_nonzero(bits != previous) <= tolerance
+        if not same and not (merge_growing and _grows(previous_box, box)):
             if length >= 2 and best_image is not None:
                 yield SubtitleFrame(window.start + first / SAMPLE_FPS, window.start + i / SAMPLE_FPS,
                                     best_image, window.low_confidence)

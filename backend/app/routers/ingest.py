@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Request, UploadFile, File, Form, Depends
+from fastapi import APIRouter, Request, UploadFile, File, Form, Depends, Query
 from fastapi.responses import StreamingResponse, FileResponse, Response
 from pydantic import BaseModel
 
@@ -35,6 +35,7 @@ from app.storage.store import DuplicateSourceURL, rewrite_asset_urls, TRASH_RETE
 from app.llm.errors import CancelledError
 from app.services.frame_subtitle import detect_windows, media_info, select_frames, window_metadata
 from app.services.frame_subtitle_ocr import subtitle_readers
+from app.services.subtitle_montage import saved_quote_montage
 
 router = APIRouter()
 
@@ -1514,10 +1515,21 @@ def get_frame_quotes(tx_id: str, store=Depends(get_store)):
 
 
 @router.get("/transcripts/{tx_id}/frame-subtitle/quotes/{index}/{kind}")
-def get_frame_quote_image(tx_id: str, index: int, kind: str, store=Depends(get_store)):
+def get_frame_quote_image(tx_id: str, index: int, kind: str, store=Depends(get_store),
+                          end: int | None = Query(None, ge=0),
+                          left: int = Query(0, ge=0, le=45), right: int = Query(0, ge=0, le=45)):
     tx, root, meta = _frame_quote_source(store, tx_id)
-    if not 0 <= index < len(meta["lines"]) or kind not in {"band", "frame"}:
+    if not 0 <= index < len(meta["lines"]) or kind not in {"band", "frame", "montage"}:
         raise AppError("FRAME_QUOTE_UNAVAILABLE", "找不到该字幕卡素材。", status_code=404, recoverable=False)
+    if kind == "montage":
+        last = index if end is None else end
+        if not index <= last < len(meta["lines"]):
+            raise AppError("FRAME_QUOTE_RANGE", "结束节点必须在开始节点之后。", status_code=400)
+        import io
+        image = saved_quote_montage(tx, root, meta, index, last, left, right)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return Response(buffer.getvalue(), media_type="image/png")
     if kind == "band":
         path = (root / "bands" / f"{index:05d}.png").resolve()
         if path.is_relative_to(root.resolve() / "bands") and path.is_file():

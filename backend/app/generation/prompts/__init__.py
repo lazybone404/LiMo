@@ -278,7 +278,7 @@ from .notes_styles import (
 #   · ⚠️ "25" 的产物真实存在（两篇短文各一版），故两个版本号并存，不合并。
 #   · "27"（2026-12-07）：图表引导恢复 `tree`（一个上级 + 多个并列子项，子项间无连线）
 #     并明写 tree/grid 边界；同批渲染宽度上限 640 → 960，横向排布不再截字。
-PROMPT_VERSION = "31"
+PROMPT_VERSION = "32"
 
 # 提示词文本指纹（2026-11-08）—— 手抄版本号的自动化对照物。
 #
@@ -297,5 +297,5 @@ PROMPT_VERSION = "31"
 #   `docs/prompts-inventory.md` §15（抽词 prompt 不 bump）同一条：看**产物变了没有**，
 #   不是看「动了几段 prompt」。⚠️ 那次是 `d71afb0` 先漏了本值、下一个提交才补上，
 #   指纹在这里红过一次，说明它确实拦得住人。
-PROMPT_FINGERPRINT = "095e96f5"
+PROMPT_FINGERPRINT = "f4a47b04"
 

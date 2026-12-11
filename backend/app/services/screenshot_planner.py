@@ -57,26 +57,39 @@ def _candidates(raw_text: str, video_path) -> list[dict]:
     return result
 
 
+def _range_candidates(raw_text: str):
+    try:
+        rows = json.loads(raw_text).get("segments", [])
+    except (ValueError, AttributeError):
+        rows = []
+    rows = [row for row in rows if isinstance(row.get("start"), (int, float))
+            and isinstance(row.get("end"), (int, float)) and row["end"] > row["start"] and row.get("text")]
+    sampled = rows if len(rows) <= 128 else [rows[round(i * (len(rows) - 1) / 127)] for i in range(128)]
+    return rows, [{"start": row["start"], "end": row["end"], "text": str(row["text"])[:160]} for row in sampled]
+
+
 async def plan_screenshots(llm, content: str, raw_text: str, formats, usage: dict,
                            video_path=None, cancel_event=None) -> str:
     if "screenshot" not in (formats or []):
         return content
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("操作已取消")
-    if re.search(r"!\[[^\]]*\]\(assets/(?:screenshot_|screenshot-card-)", content):
+    if re.search(r"!\[[^\]]*\]\(assets/(?:screenshot_|screenshot-card-|subtitle-montage-)", content):
         return content
     # 兼容旧提示词残留的标记，统一由这一份计划插入，避免重复截图。
     for marker, _ in extract_screenshot_timestamps(content):
         content = content.replace(marker, "")
     content = re.sub(r"<!--\s*/?limo-screenshot-group[^>]*-->", "", content)
-    candidates = _candidates(raw_text, video_path)
+    combine = "screenshot_card" in formats
+    segments, range_candidates = _range_candidates(raw_text) if combine else ([], [])
+    candidates = range_candidates if combine else _candidates(raw_text, video_path)
     paragraphs = _paragraphs(content)
     if not candidates or not paragraphs:
         return content + "\n\n> 原片截图未生成：没有可用的时间轴或正文落点，请核对转录后重试。\n"
     request = {
         "paragraphs": [{"id": p["id"], "text": p["text"]} for p in paragraphs],
         "candidates": [{"id": i + 1, **row} for i, row in enumerate(candidates)],
-        "combine": "screenshot_card" in formats,
+        "combine": combine,
     }
     collected = {}
     try:
@@ -90,6 +103,29 @@ async def plan_screenshots(llm, content: str, raw_text: str, formats, usage: dic
         if response.startswith("```"):
             response = response.split("\n", 1)[-1].removesuffix("```").strip()
         plan = json.loads(response)
+        if combine:
+            ranges = plan["ranges"]
+            if not isinstance(ranges, list):
+                raise ValueError("来源范围计划格式无效")
+            if not ranges:
+                return content + "\n\n> 原片截图未生成：未找到可对应的来源论述范围。\n"
+            insertions = {}
+            for item in ranges:
+                paragraph, first, last = item["paragraph"], item["start_candidate"], item["end_candidate"]
+                if (type(paragraph) is not int or not 1 <= paragraph <= len(paragraphs)
+                        or type(first) is not int or type(last) is not int or not 1 <= first <= last <= len(candidates)):
+                    raise ValueError("来源范围引用无效")
+                start, end = candidates[first - 1]["start"], candidates[last - 1]["end"]
+                payload = {"start": start, "end": end, "title": str(item.get("title") or "")[:100],
+                           "segments": [row for row in segments if row["start"] < end and row["end"] > start]}
+                encoded = json.dumps(payload, ensure_ascii=False).replace("-->", "--\\u003e")
+                marker = f"<!-- limo-source-range: {encoded} -->"
+                offset = paragraphs[paragraph - 1]["offset"]
+                insertions.setdefault(offset, []).append(marker)
+            for offset, markers in sorted(insertions.items(), reverse=True):
+                content = content[:offset] + "\n\n" + "\n\n".join(markers) + content[offset:]
+            logger.info("原片论述范围规划完成：ranges=%d", len(ranges))
+            return content
         shots = plan["shots"]
         if not isinstance(shots, list):
             raise ValueError("截图计划格式无效")

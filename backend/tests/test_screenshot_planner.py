@@ -5,9 +5,10 @@ import pytest
 from PIL import Image
 
 from app.services.screenshot_planner import plan_screenshots
+from app.services.frame_subtitle import BandWindow
 from app.generation.generator import _post_process_screenshots
 
-RAW = json.dumps({"segments": [{"start": 1.5, "text": "导入"}, {"start": 8, "text": "设置参数"}]})
+RAW = json.dumps({"segments": [{"start": 1.5, "end": 2, "text": "导入"}, {"start": 8, "end": 10, "text": "设置参数"}]})
 CONTENT = "## 演示\n\n先导入图像。\n\n然后设置参数。"
 
 
@@ -22,33 +23,28 @@ class LLM:
         return self.result
 
 
-def test_independent_plan_places_and_groups_without_body_markers(tmp_path, monkeypatch):
-    llm = LLM(json.dumps({"shots": [
-        {"paragraph": 3, "candidate": 2, "caption": "设置参数", "group": "导入并设置"},
-        {"paragraph": 2, "candidate": 1, "caption": "导入图像", "group": "导入并设置"},
-    ]}))
+def test_independent_plan_maps_argument_to_source_range(tmp_path, monkeypatch):
+    llm = LLM(json.dumps({"ranges": [{"paragraph": 3, "start_candidate": 1, "end_candidate": 2, "title": "导入并设置"}]}))
     usage = {"prompt_tokens": 100, "completion_tokens": 20}
     planned = asyncio.run(plan_screenshots(llm, CONTENT, RAW, ["screenshot", "screenshot_card"], usage))
     assert len(llm.calls) == 1
-    assert llm.calls[0][1]["max_continuations"] == 0
     assert "image_urls" not in llm.calls[0][1]
     assert usage == {"prompt_tokens": 130, "completion_tokens": 30, "cached_tokens": 0}
-    assert planned.index("然后设置参数。") < planned.index("limo-screenshot-group")
-    assert planned.index("Screenshot-[00:01.5]") < planned.index("Screenshot-[00:08]")
+    assert planned.index("然后设置参数。") < planned.index("limo-source-range")
+    payload = json.loads(planned.split('<!-- limo-source-range: ')[1].split(' -->')[0])
+    assert payload['start'] == 1.5 and payload['end'] == 10
+    assert [row['text'] for row in payload['segments']] == ['导入', '设置参数']
     video = tmp_path / "video.mp4"
     video.touch()
-
-    def screenshot(video, folder, at, index):
-        path = tmp_path / "assets" / f"screenshot_{index}.jpg"
-        Image.new("RGB", (320, 180), "green").save(path)
-        return str(path)
-
-    monkeypatch.setattr("app.utils.video_helper.generate_screenshot", screenshot)
+    from app.services import subtitle_montage as montage
+    monkeypatch.setattr(montage, 'media_info', lambda _: (12, 320, 180))
+    monkeypatch.setattr(montage, 'detect_windows', lambda *a: [BandWindow(0, 12, .4, .5, False)])
+    monkeypatch.setattr(montage, 'frame_image', lambda *a: Image.new('RGB', (320, 180), 'red'))
     rendered = _post_process_screenshots(planned, str(video), str(tmp_path), as_card=True)
-    assert rendered.count("![组合截图]") == 1
-    assert "Screenshot-" not in rendered and "limo-screenshot-group" not in rendered
-    assert "先导入图像。" in rendered and "然后设置参数。" in rendered
-    assert len(list((tmp_path / "assets").glob("screenshot-card-*.png"))) == 1
+    assert rendered.count('![转录文字排版拼图]') == 1
+    assert 'limo-source-range' not in rendered
+    assert '先导入图像。' in rendered and '然后设置参数。' in rendered
+    assert len(list((tmp_path / 'assets').glob('subtitle-montage-*.png'))) == 1
 
 
 @pytest.mark.parametrize("response", ['not json', '{"shots":[{"paragraph":99,"candidate":1}]}',
@@ -131,3 +127,21 @@ def test_generator_has_separate_planning_call_and_merges_its_usage(tmp_path, che
     assert model.calls == expected_calls
     assert result.usage == {"input": expected_calls * 30, "output": expected_calls * 10}
     assert ("Screenshot-[" in result.content) == checked
+
+def test_range_sampling_keeps_all_intermediate_subtitles():
+    rows = [{'start': i, 'end': i + .9, 'text': f'字幕{i}'} for i in range(256)]
+    llm = LLM('{"ranges":[{"paragraph":2,"start_candidate":1,"end_candidate":128}]}')
+    result = asyncio.run(plan_screenshots(llm, CONTENT, json.dumps({'segments': rows}),
+                                         ['screenshot', 'screenshot_card'], {}))
+    request = json.loads(llm.calls[0][0].split('\n', 1)[1])
+    assert len(request['candidates']) == 128
+    payload = json.loads(result.split('<!-- limo-source-range: ')[1].split(' -->')[0])
+    assert payload['segments'] == rows
+
+
+def test_range_requires_end_times_without_inventing_them():
+    llm = LLM('')
+    result = asyncio.run(plan_screenshots(llm, CONTENT, '{"segments":[{"start":1,"text":"只有起点"}]}',
+                                         ['screenshot', 'screenshot_card'], {}))
+    assert '原片截图未生成' in result
+    assert llm.calls == []

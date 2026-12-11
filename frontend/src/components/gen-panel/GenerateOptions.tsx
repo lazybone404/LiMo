@@ -189,7 +189,7 @@ export function GenerateOptions(props: Props) {
           )}
           {p.formatScreenshot && <label className="ml-5 flex items-center gap-1.5 text-[12px]">
             <input type="checkbox" checked={p.screenshotCard ?? false} onChange={e => p.setScreenshotCard?.(e.target.checked)} />
-            将相关画面组合展示
+            按论述生成字幕拼图
           </label>}
           {isFormatVisible('summary', p.typeMeta) && (
             <label className="flex items-center gap-1.5 cursor-pointer">

@@ -449,7 +449,7 @@ def get_screenshot_format(has_visual: bool = False) -> str:
 
 
 def get_screenshot_card_format() -> str:
-    return "**相关画面组合展示**: 独立截图规划器会根据最终正文规划相关画面的组合，程序负责合图。正文不输出截图分组注释，不给用户制卡操作说明，按内容自然组织讲解即可。"
+    return "**来源论述字幕拼图**: 独立规划器会将论点关联到原片起止范围，程序生成一张完整画面接续字幕条的拼图。正文不输出分组或范围标记，不给用户制卡操作说明，按内容自然组织讲解即可。"
 
 def get_summary_format() -> str:
     """AI 总结 —— 唯一一个**能直接对上 `card` 节修饰符**的格式选项（2026-10-18）。

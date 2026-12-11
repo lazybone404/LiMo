@@ -15,6 +15,7 @@ from pathlib import Path
 
 from app.core.pricing import usage_record
 from app.services.screenshot_planner import plan_screenshots
+from app.services.subtitle_montage import SOURCE_RANGE_RE, render_source_ranges
 from app.core.types import MarkdownView, Style, GenerateMode
 from app.generation.effort import effort_for
 from app.generation.prompts import coerce_style
@@ -93,6 +94,7 @@ def _screenshot_fail_note(ts: float) -> str:
 def _post_process_screenshots(markdown: str, video_path: str | None, doc_dir: str = "", as_card: bool = False) -> str:
     """将 *Screenshot-[mm:ss] 标记替换为 assets/xxx 相对路径截图引用"""
     if not video_path or not os.path.exists(video_path):
+        markdown = SOURCE_RANGE_RE.sub("> 原片截图未生成：原片不可用。", markdown)
         from app.utils.screenshot_marker import extract_screenshot_timestamps
         for marker, ts in extract_screenshot_timestamps(markdown):
             markdown = markdown.replace(marker, _screenshot_fail_note(ts), 1)
@@ -102,15 +104,24 @@ def _post_process_screenshots(markdown: str, video_path: str | None, doc_dir: st
         # P1-9：无目标目录时跳过——写入随机 mkdtemp 会永久泄漏目录，且截图引用
         # （assets/xxx 相对路径）必然 404。宁可跳过替换也不写孤儿目录。
         logger.info("原片截图：无 doc_dir，跳过截图替换")
-        return markdown
+        return SOURCE_RANGE_RE.sub("> 原片截图未生成：没有可保存图片的文档目录。", markdown)
 
     try:
         from app.utils.screenshot_marker import extract_screenshot_timestamps
         from app.utils.video_helper import generate_screenshot
 
+        has_ranges = as_card and SOURCE_RANGE_RE.search(markdown)
+        if has_ranges:
+            try:
+                markdown = render_source_ranges(markdown, str(video_path), Path(doc_dir))
+            except Exception as exc:
+                logger.warning("来源字幕拼图生成失败：%s", exc)
+                markdown = SOURCE_RANGE_RE.sub("> 原片截图未生成：无法读取原片或字幕区域，请重试。", markdown)
+
         matches = extract_screenshot_timestamps(markdown)
         if not matches:
-            logger.info("原片截图：LLM 未生成 *Screenshot-[mm:ss] 标记")
+            if not has_ranges:
+                logger.info("原片截图：没有待处理的截图标记")
             return markdown
 
         logger.info("原片截图：找到 %d 个标记，开始 ffmpeg 抽帧", len(matches))
