@@ -121,7 +121,7 @@ data-font="system|kaiti|wenkai|…" ← 阅读字体（5种，4系统+1web）
 | [patterns.md](docs/patterns.md) | 关键模式 76 条：前端 #1-#8 / 后端 #9-#31 / 同源与成对判据 #32-#66 / CSS 宿主陷阱 #67-#71 / 字节读路径 #72 / 状态寿命判据 #73 / 新增长操作的五个落点 #74 / 提示词 bump 判据 #75 / 不要用全局写法约束改 prompt #76 | 写任何模块之前；查「这个坑踩过没有」 |
 | [writing-style.md](docs/writing-style.md) | 注释与文档的写法：句子、标记、可检查的阈值 | 写注释或文档前；`check-all prose` 报红时 |
 | [constants-home.md](docs/constants-home.md) | 公共常量与判据的「家」：60 余处唯一真相源逐条列表 | 写新代码前先查；表里有的 import，不复制 |
-| [roadmap.md](docs/roadmap.md) | 方向与进度：按域分组的 ✅/🟡/❌ 清单 + 「规划中」的想法池 | 查「这个功能做了没有」「有没有人想过要做」。不是规则文件 |
+| [roadmap.md](docs/roadmap.md) | 未完成方向：按域分组的 🟡/❌ 清单 + 「规划中」的想法池 | 查「这个方向还差什么」「有没有人想过要做」。已完成条目不在这里，查 git 与发版记录 |
 | [TODO.md](docs/TODO.md) | 短期待办：已决定要做、做法清楚的几条，做完即删 | 开工前看「眼下该做什么」。⚠️ 与 roadmap 不重叠，同一条只住一处 |
 | [BUILD.md](docs/BUILD.md) | PyInstaller + Tauri 完整打包流程、`hiddenimports` 清单、常见陷阱 | 打包 / 发布 |
 | [desktop-shell.md](docs/desktop-shell.md) | 桌面壳启动链路 / 就绪探测 / 启动失败屏 / 进程管理 / 加速键放行 / CORS / 应用内更新 | 改启动链路、失败屏、Tauri Rust 侧、更新链路 |
@@ -133,7 +133,7 @@ data-font="system|kaiti|wenkai|…" ← 阅读字体（5种，4系统+1web）
 | [qianwen-models.md](docs/qianwen-models.md) | 千问平台模型速查（文本 / OCR / ASR），含价格 | 配模型 / 选引擎 |
 | [cards.md](design/cards.md) | 卡片视觉语言参考（19 种）+ 令牌 + 视觉方案轴 + 按 LiMo 现状分桶。⚠️ 素材库不是实施计划 | 做卡片形态、改 `styles/cards.css` |
 | [components.md](design/components.md) | Apple HIG 组件规格：布局 / 颜色 / 字体 | 改 UI 组件 / 设计系统 |
-| [STATUS.md](docs/STATUS.md) | 纯事实清单（文件 / 端点 / 引擎计数 / 代码行数） | 需要统计数据 |
+| [STATUS.md](docs/STATUS.md) | 纯事实清单（文件 / 端点 / 代码行数 / 数据目录） | 需要统计数据 |
 | [ACKNOWLEDGMENTS.md](docs/ACKNOWLEDGMENTS.md) | 开源致谢与合规声明 | 增删依赖、借鉴开源项目时 |
 | [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)（仓库根） | 发行包内嵌组件的许可证清单（面向发行合规） | 打包 / 发布、增删内嵌依赖 |
 | [CHANGELOG.md](docs/CHANGELOG.md) | 时点文稿：2026-11-07 之前的存档，此后由发版流程生成 | 查「当初为什么这么定」 |
@@ -676,9 +676,9 @@ FastAPI 依赖注入在 `app/core/dependencies.py`，提供 `get_store`、`get_c
 
 > 正文已外移到 [docs/roadmap.md](docs/roadmap.md)（2026-11-07）。
 >
-> 分割判据只有一条：这张表是进度快照，不是规则。它按域列出「做了什么、还差什么」，
-> 条目随开发推进持续增加，而它对「这段代码该怎么写」没有约束力，那条约束在
-> 「关键设计决策」与 [docs/patterns.md](docs/patterns.md) 里。
+> 分割判据只有一条：这张表是进度快照，不是规则。它按域列出还没做的方向，
+> 已完成条目不在这里，由 git 与发版记录承担；而它对「这段代码该怎么写」没有约束力，
+> 那条约束在「关键设计决策」与 [docs/patterns.md](docs/patterns.md) 里。
 > 留在本文件里，等于让每次会话的固定开销跟着功能清单一起长。
 >
 > 查「这个功能做了没有」→ 读 roadmap；查「这个坑踩过没有」→ 读 patterns。

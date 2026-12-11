@@ -1,11 +1,11 @@
 # 画面字幕与对话用量：交接计划
 
-状态：0.5.38 已接入画面字幕和对话主回复用量，等待安装包验收。本文是给接手 agent 的工作单，设计细节在 [frame-subtitle.md](frame-subtitle.md)，进度快照在 [roadmap.md](roadmap.md)。
+状态：0.5.38 已接入画面字幕和对话主回复用量，等待安装包验收。本文是给接手 agent 的工作单，设计细节在 [frame-subtitle.md](frame-subtitle.md)，未完成方向见 [roadmap.md](roadmap.md)。
 
 ## 一、先读什么
 
 1. [frame-subtitle.md](frame-subtitle.md)：触发条件、交互、执行者选择、状态、落点、文案、成本、验收。
-2. [roadmap.md](roadmap.md) 的「转录 & 引擎」与「用量与成本」两节。
+2. [roadmap.md](roadmap.md) 的「转录 & 引擎」一节；用量与成本已完成，记录见 git 与发版说明。
 3. 本机实验目录 `_experiments/10-quote-card/`：原型、测量、PREFLIGHT-2026-12-09.md。⚠️ 该目录不入 git；换机器接手时这些文件不存在，关键结论本文已摘录。
 
 ## 二、已完成
