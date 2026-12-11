@@ -18,6 +18,7 @@ from app.core.provider_defaults import provider_requires_api_key
 from app.core.registry import EngineRegistry
 from app.engines.credentials import apply_provider_credentials
 from app.llm import LLMService
+from app.llm.errors import CancelledError
 from app.services.frame_subtitle import SubtitleFrame
 
 VISION_BATCH = 12
@@ -37,6 +38,8 @@ class SubtitleReader:
         return {"id": self.id, "label": self.label, "network": self.network, "batch": self.batch}
 
     async def read(self, frames: list[SubtitleFrame], work: Path, cancel) -> list[tuple[str, float | None]]:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError("操作已取消")
         if self.vision:
             return await self._read_sheet(frames, cancel)
         file = work / "crop.png"

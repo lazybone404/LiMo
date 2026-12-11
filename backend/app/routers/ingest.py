@@ -1310,6 +1310,8 @@ def _frame_event(event_type: str, **payload) -> str:
 
 
 async def _read_frame_batch(reader, batch, work: Path, cancel: asyncio.Event):
+    if cancel.is_set():
+        raise CancelledError("操作已取消")
     reading = asyncio.create_task(reader.read(batch, work, cancel))
     cancellation = asyncio.create_task(cancel.wait())
     try:
@@ -1322,6 +1324,31 @@ async def _read_frame_batch(reader, batch, work: Path, cancel: asyncio.Event):
         if not reading.done():
             reading.cancel()
         await asyncio.gather(reading, cancellation, return_exceptions=True)
+
+
+async def _read_frame_batches(reader, crops, work: Path, cancel: asyncio.Event):
+    """远程批次最多两路并行，按输入顺序交回；本地执行者保持单路。"""
+    concurrency = 2 if reader.network else 1
+    stride = reader.batch * concurrency
+    for group_start in range(0, len(crops), stride):
+        if cancel.is_set():
+            raise CancelledError("操作已取消")
+        batches = []
+        for start in range(group_start, min(group_start + stride, len(crops)), reader.batch):
+            folder = work / str(start)
+            folder.mkdir(parents=True, exist_ok=True)
+            batches.append((start, crops[start:start + reader.batch], folder))
+        results = await asyncio.gather(
+            *(_read_frame_batch(reader, batch, folder, cancel) for _, batch, folder in batches),
+            return_exceptions=True,
+        )
+        error = next((result for result in results if isinstance(result, BaseException)), None)
+        if error is not None:
+            raise error
+        for (start, batch, _), result in zip(batches, results):
+            if cancel.is_set():
+                raise CancelledError("操作已取消")
+            yield start, batch, result
 
 
 @router.post("/transcripts/{tx_id}/frame-subtitle")
@@ -1370,17 +1397,14 @@ async def frame_subtitle(tx_id: str, data: FrameSubtitleRequest, request: Reques
                     for i, window in enumerate(windows, 1):
                         crops = await asyncio.to_thread(
                             lambda: list(select_frames(video, window, width, height, cancel)))
-                        for start in range(0, len(crops), reader.batch):
-                            if cancel.is_set():
-                                raise CancelledError()
+                        async for start, batch, results in _read_frame_batches(
+                                reader, crops, work / f"window_{i}", cancel):
                             yield _frame_event(
                                 "progress",
-                                message=f"正在识别画面文字（第 {i}/{len(windows)} 段，"
+                                message=f"已识别画面文字（第 {i}/{len(windows)} 段，"
                                         f"第 {start // reader.batch + 1}/{(len(crops) + reader.batch - 1) // reader.batch} 批）",
-                                percent=15 + round(80 * (i - 1 + start / len(crops)) / len(windows)),
+                                percent=15 + round(80 * (i - 1 + (start + len(batch)) / len(crops)) / len(windows)),
                             )
-                            batch = crops[start:start + reader.batch]
-                            results = await _read_frame_batch(reader, batch, work, cancel)
                             for crop, (text, confidence) in zip(batch, results):
                                 if not text.strip():
                                     continue
