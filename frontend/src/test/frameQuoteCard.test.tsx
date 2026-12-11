@@ -33,11 +33,11 @@ it('选择字幕图，调整裁剪并导出预览的 PNG', async () => {
   const card = container.querySelector('details')!
   card.open = true
   fireEvent(card, new Event('toggle'))
-  await screen.findByLabelText('金句卡预览')
+  await screen.findByLabelText('原片字幕截取预览')
   fireEvent.change(screen.getByRole('slider', { name: '左侧裁剪' }), { target: { value: '25' } })
   await waitFor(() => expect(drawImage.mock.lastCall?.slice(0, 5)).toEqual([band, 100, 0, 300, 30]))
   fireEvent.click(screen.getByRole('button', { name: '导出 PNG' }))
-  expect(downloadBlob).toHaveBeenCalledWith(png, '样片-金句卡-1.png')
+  expect(downloadBlob).toHaveBeenCalledWith(png, '样片-原片字幕截取-1.png')
 })
 
 it('选择开始和结束节点，拼合首尾之间的全部字幕并导出范围', async () => {
@@ -59,13 +59,13 @@ it('选择开始和结束节点，拼合首尾之间的全部字幕并导出范�
   const card = container.querySelector('details')!
   card.open = true
   fireEvent(card, new Event('toggle'))
-  await screen.findByLabelText('金句卡预览')
+  await screen.findByLabelText('原片字幕截取预览')
   fireEvent.change(screen.getByRole('combobox', {name: '结束节点'}), {target: {value: '2'}})
   await waitFor(() => expect(drawImage.mock.calls.slice(-3).map(call => call[0])).toEqual(bands))
-  expect(screen.getByLabelText('选中金句全文').textContent).toBe('金句第1句\n金句第2句\n金句第3句')
+  expect(screen.getByLabelText('选中字幕全文').textContent).toBe('金句第1句\n金句第2句\n金句第3句')
   expect(screen.getByText(/00:01.0 — 00:09.0/)).toBeVisible()
   fireEvent.click(screen.getByRole('button', {name: '导出 PNG'}))
-  expect(downloadBlob).toHaveBeenCalledWith(png, '样片-金句卡-1-3.png')
+  expect(downloadBlob).toHaveBeenCalledWith(png, '样片-原片字幕截取-1-3.png')
 })
 
 it('开始节点越过原结束节点时，结束节点跟随且禁止反向范围', async () => {
@@ -79,12 +79,12 @@ it('开始节点越过原结束节点时，结束节点跟随且禁止反向范�
   const card = container.querySelector('details')!
   card.open = true
   fireEvent(card, new Event('toggle'))
-  await screen.findByLabelText('金句卡预览')
+  await screen.findByLabelText('原片字幕截取预览')
   fireEvent.change(screen.getByRole('combobox', {name: '开始节点'}), {target: {value: '2'}})
   expect(screen.getByRole('combobox', {name: '结束节点'})).toHaveValue('2')
   const end = screen.getByRole('combobox', {name: '结束节点'})
   expect(end.querySelector('option[value="0"]')).toBeDisabled()
   expect(end.querySelector('option[value="1"]')).toBeDisabled()
-  expect(screen.getByLabelText('选中金句全文').textContent).toBe('第2句')
-  await screen.findByLabelText('金句卡预览')
+  expect(screen.getByLabelText('选中字幕全文').textContent).toBe('第2句')
+  await screen.findByLabelText('原片字幕截取预览')
 })

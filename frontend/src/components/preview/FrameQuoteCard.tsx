@@ -15,7 +15,7 @@ export function FrameQuoteCard({ id, title }: { id: string; title: string }) {
   const [open, setOpen] = useState(false)
   return (
     <details className="mb-4 rounded-lg border border-border-light" onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-foreground">制作金句卡</summary>
+      <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-foreground">原片字幕截取</summary>
       {open && <QuoteEditor id={id} title={title} />}
     </details>
   )
@@ -114,9 +114,9 @@ function QuoteEditor({ id, title }: { id: string; title: string }) {
 
   const download = () => {
     canvas.current?.toBlob(blob => {
-      if (!blob) { setError('无法导出金句卡'); return }
+      if (!blob) { setError('无法导出原片字幕截取'); return }
       const range = start === end ? `${start + 1}` : `${start + 1}-${end + 1}`
-      const result = downloadBlob(blob, `${sanitizeExportName(title)}-金句卡-${range}.png`)
+      const result = downloadBlob(blob, `${sanitizeExportName(title)}-原片字幕截取-${range}.png`)
       if (!result.ok) setError(result.error || '下载失败')
     })
   }
@@ -155,9 +155,9 @@ function QuoteEditor({ id, title }: { id: string; title: string }) {
       </label>
       <div className="rounded border border-border-light bg-surface p-2">
         <p className="text-xs text-muted">截取范围 {timeLabel(data.quotes[start].time)} — {timeLabel(data.quotes[end].endTime ?? data.quotes[end].time)}，包含首尾共 {end - start + 1} 条字幕。</p>
-        <p aria-label="选中金句全文" className="mt-1 whitespace-pre-wrap">{data.quotes.slice(start, end + 1).map(quote => quote.text).join('\n')}</p>
+        <p aria-label="选中字幕全文" className="mt-1 whitespace-pre-wrap">{data.quotes.slice(start, end + 1).map(quote => quote.text).join('\n')}</p>
       </div>
-      <p className="text-xs text-muted">按字幕节点选择完整金句；导出时将范围内的字幕图按顺序拼合。左右裁剪应用于全部选中字幕图。</p>
+      <p className="text-xs text-muted">按字幕节点选择需要截取的字幕；导出时将范围内的字幕图按顺序拼合。左右裁剪应用于全部选中字幕图。</p>
       <div className="flex flex-wrap gap-x-4 gap-y-2">
         <label className="flex items-center gap-2">左侧裁剪 {left}%
           <input aria-label="左侧裁剪" className="min-w-0 accent-accent" type="range" min={0} max={45} value={left}
@@ -169,7 +169,7 @@ function QuoteEditor({ id, title }: { id: string; title: string }) {
         </label>
       </div>
       {error && <p role="alert" className="text-warning">{error}</p>}
-      {images && <canvas ref={canvas} aria-label="金句卡预览" className="max-h-80 max-w-full rounded bg-elevated" />}
+      {images && <canvas ref={canvas} aria-label="原片字幕截取预览" className="max-h-80 max-w-full rounded bg-elevated" />}
       {!images && !error && <p role="status" className="text-muted">正在加载预览…</p>}
       {images && !images.frame && <p className="text-xs text-muted">这张卡使用保存的字幕图。</p>}
       <button type="button" disabled={!images} onClick={download}
