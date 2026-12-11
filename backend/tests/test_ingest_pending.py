@@ -589,7 +589,7 @@ def test_frame_subtitle_is_explicit_and_persists_searchable_timeline(monkeypatch
     quotes_url = f"{detail_url}/frame-subtitle/quotes"
     assert client.get(quotes_url).json() == {
         "frameSize": [240, 160], "hasLocalFrame": True,
-        "quotes": [{"index": 0, "time": 1, "text": "画面字幕可检索"}],
+        "quotes": [{"index": 0, "time": 1, "endTime": 2, "text": "画面字幕可检索"}],
     }
     assert client.get(f"{quotes_url}/0/band").content.startswith(b"\x89PNG")
     assert client.get(f"{quotes_url}/1/band").status_code == 404
