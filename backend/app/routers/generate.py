@@ -16,6 +16,11 @@ _active_generations: set[str] = set()
 def _screenshot_formats(formats: list[str]) -> list[str]:
     return [value for value in formats if value != "screenshot_card" or "screenshot" in formats]
 
+
+def _screenshot_notice(content: str) -> str | None:
+    return next((line.removeprefix("> ") for line in content.splitlines()
+                 if line.startswith(("> 原片截图未生成：", "> 本次截图按单图展示"))), None)
+
 import uuid
 
 from fastapi import APIRouter, Request, Depends, Query
@@ -32,6 +37,7 @@ from app.core import logging as log
 from app.core.model_resolver import resolve_llm_config, resolve_context_window
 from app.core.pricing import usage_record
 from app.services.artifact_usage import summary as artifact_usage_summary
+from app.services.screenshot_planner import plan_screenshots
 from app.core.provider_defaults import provider_requires_api_key
 from app.core.search import update_index
 from app.llm import LLMService, CancelledError
@@ -1187,11 +1193,21 @@ async def generate_stream(transcript_id: str, request: Request,
                 # 这个是持久字段（驱动续写），两者各管一头。
                 polished_status = "partial" if (polished_cancelled or polished_error) else "complete"
                 notes_status = "partial" if (notes_cancelled or notes_error) else "complete"
+                if source_type == "video" and "screenshot" in format_list and not was_cancelled:
+                    yield f"data: {json.dumps({'type': 'stage', 'message': '正在单独规划原片截图及组合位置…'}, ensure_ascii=False)}\n\n"
                 if polished_chunks:
+                    polished_raw = "".join(polished_chunks)
+                    if source_type == "video" and polished_status == "complete":
+                        polished_raw = await plan_screenshots(
+                            llm, polished_raw, epub_text, format_list, polished_tokens,
+                            video_path or screenshot_video_path, cancel_event)
+                        notice = _screenshot_notice(polished_raw)
+                        if notice:
+                            yield f"data: {json.dumps({'type': 'warning', 'kind': 'screenshot_notice', 'message': notice}, ensure_ascii=False)}\n\n"
                     # P1-1：后处理（截图 ffmpeg + 图表渲染）放线程池，释放事件循环
                     polished_content = await asyncio.to_thread(
                         _post_process,
-                        "".join(polished_chunks), format_list,
+                        polished_raw, format_list,
                         video_path or screenshot_video_path, source_type, str(store.get_doc_dir(transcript_id) or ""),
                         render_chart=False)  # 图表只入 notes（P0-3）
                     mv = MarkdownView(
@@ -1212,6 +1228,13 @@ async def generate_stream(transcript_id: str, request: Request,
                         notes_tokens[key] = notes_tokens.get(key, 0) + value
                     # P1-1：后处理（截图 ffmpeg + 图表渲染）放线程池，释放事件循环
                     raw_notes = "".join(notes_chunks)
+                    if source_type == "video" and notes_status == "complete":
+                        raw_notes = await plan_screenshots(
+                            llm, raw_notes, epub_text, format_list, notes_tokens,
+                            video_path or screenshot_video_path, cancel_event)
+                        notice = _screenshot_notice(raw_notes)
+                        if notice:
+                            yield f"data: {json.dumps({'type': 'warning', 'kind': 'screenshot_notice', 'message': notice}, ensure_ascii=False)}\n\n"
                     notes_content = await asyncio.to_thread(
                         _post_process, raw_notes, format_list,
                         video_path or screenshot_video_path, source_type, str(store.get_doc_dir(transcript_id) or ""))
@@ -1448,6 +1471,14 @@ async def generate_stream(transcript_id: str, request: Request,
 
             # 完成后保存（P1-1：后处理放线程池，释放事件循环）
             raw_content = "".join(all_chunks)
+            if source_type == "video" and "screenshot" in format_list:
+                yield f"data: {json.dumps({'type': 'stage', 'message': '正在单独规划原片截图及组合位置…'}, ensure_ascii=False)}\n\n"
+                raw_content = await plan_screenshots(
+                    llm, raw_content, epub_text, format_list, single_usage,
+                    video_path or screenshot_video_path, cancel_event)
+                notice = _screenshot_notice(raw_content)
+                if notice:
+                    yield f"data: {json.dumps({'type': 'warning', 'kind': 'screenshot_notice', 'message': notice}, ensure_ascii=False)}\n\n"
             content = await asyncio.to_thread(
                 _post_process, raw_content, format_list,
                 video_path or screenshot_video_path, source_type, str(store.get_doc_dir(transcript_id) or ""),

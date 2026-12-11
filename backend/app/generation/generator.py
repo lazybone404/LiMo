@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 from app.core.pricing import usage_record
+from app.services.screenshot_planner import plan_screenshots
 from app.core.types import MarkdownView, Style, GenerateMode
 from app.generation.effort import effort_for
 from app.generation.prompts import coerce_style
@@ -255,6 +256,9 @@ class Generator:
                 on_usage=tokens.update,
             )
             content = _post_process_content_markers(content)
+            if source_type == "video":
+                content = await plan_screenshots(self._llm, content, raw_text, formats, tokens,
+                                                video_path, cancel_event)
             if formats and "screenshot" in formats and (video_path or vl_config):
                 # P1-1：ffmpeg 抽帧放线程池，释放事件循环
                 content = await asyncio.to_thread(
@@ -418,6 +422,11 @@ class Generator:
             # 成稿检查与定点修订（notes 侧）。放在截图与图表渲染**之前**：
             # 那时正文还是模型原样写的几句话，没有混进图片路径与图表占位。
             content_b = await _revise_notes(self._llm, content_b, cancel_event=cancel_event)
+            if source_type == "video":
+                content_a = await plan_screenshots(self._llm, content_a, raw_text, formats, tokens_a,
+                                                  video_path, cancel_event)
+                content_b = await plan_screenshots(self._llm, content_b, raw_text, formats, tokens_b,
+                                                  video_path, cancel_event)
             if formats and "screenshot" in formats and (video_path or vl_config):
                 # P1-1：ffmpeg 抽帧放线程池（两路并行），释放事件循环
                 content_a, content_b = await asyncio.gather(

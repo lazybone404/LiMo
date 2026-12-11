@@ -1058,7 +1058,7 @@ export function GenPanel() {
         // 只是转录/导出/搜索会不完整——是提示不是失败。
         // web_search_failed（联网检索没生效）：同上——**产物本身是成功的**，只是少了一份
         // 参考资料。走 info 且不标 partial，否则 onDone 会把它报成「部分产物生成失败」。
-        if (kind === 'chart_missing' || kind === 'doc_direct_raw_short' || kind === 'web_search_failed') {
+        if (kind === 'chart_missing' || kind === 'doc_direct_raw_short' || kind === 'web_search_failed' || kind === 'screenshot_notice') {
           if (!isSameDoc(capturedId)) return
           addToast(msg, 'info')
           return
